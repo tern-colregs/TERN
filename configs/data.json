@@ -1,0 +1,171 @@
+{
+ "_about": "Data extraction (tern data): download of the DMA AIS archive, cleaning, encounter episodes and command changes. The values are those of the paper.",
+ "dates": [
+  [
+   "2025-04-04",
+   "2025-07-31"
+  ],
+  [
+   "2026-01-01",
+   "2026-09-30"
+  ]
+ ],
+ "_dates": "Day ranges to extract (first, last; both included). The paper uses 392 days: 4 April to 31 July 2025 and 1 January to 30 September 2026.",
+ "region": {
+  "boxes": [
+   {
+    "name": "kattegat_central",
+    "lat_min": 56.3,
+    "lat_max": 57.3,
+    "lon_min": 11.0,
+    "lon_max": 12.0,
+    "enabled": true
+   }
+  ]
+ },
+ "_region": "Study area: one or several latitude/longitude boxes (central Kattegat).",
+ "read": {
+  "keep_device_classes": [
+   "A"
+  ],
+  "display_device_classes": [
+   "A",
+   "B"
+  ],
+  "display_margin_deg": 0.2,
+  "report_block_s": 1800,
+  "block_mb": 256
+ },
+ "_read": "keep_device_classes: AIS classes of the analysed tracks; display_device_classes and display_margin_deg: classes and margin of the reports kept for the replay (reports.parquet); report_block_s: time block of reports.parquet; block_mb: size of the blocks read from the CSV.",
+ "dma": {
+  "base_url": "http://aisdata.ais.dk/",
+  "list_url": "http://aisdata.ais.dk.s3.eu-central-1.amazonaws.com/?list-type=2",
+  "time_format": "%d/%m/%Y %H:%M:%S",
+  "columns": {
+   "time": "# Timestamp",
+   "device": "Type of mobile",
+   "mmsi": "MMSI",
+   "lat": "Latitude",
+   "lon": "Longitude",
+   "status": "Navigational status",
+   "sog": "SOG",
+   "cog": "COG",
+   "heading": "Heading",
+   "ship_type": "Ship type",
+   "length": "Length",
+   "width": "Width",
+   "draught": "Draught",
+   "name": "Name",
+   "imo": "IMO",
+   "callsign": "Callsign",
+   "a": "A",
+   "b": "B",
+   "c": "C",
+   "d": "D"
+  },
+  "timeout_s": 60,
+  "retries": 5,
+  "chunk_mb": 8,
+  "user_agent": "tern-research/1.0"
+ },
+ "_dma": "Where the DMA archive is and how its CSV columns are named.",
+ "clean": {
+  "invalid": {
+   "sog_ge": 102.2,
+   "cog_ge": 360.0
+  },
+  "drop_status": [
+   "moored",
+   "at_anchor",
+   "aground"
+  ],
+  "special_status": [
+   "fishing",
+   "restricted_maneuverability",
+   "constrained_by_draught",
+   "not_under_command",
+   "towing_astern",
+   "pushing_or_towing_alongside"
+  ],
+  "utm_epsg": 25832,
+  "v_phys_kn": 40.0,
+  "max_gap_s": 120,
+  "dt_s": 10,
+  "min_segment_s": 1800,
+  "smooth_window_s": 60,
+  "sog_min_kn": 2.0,
+  "mismatch_speed_kn": 3.0,
+  "mismatch_course_deg": 20.0,
+  "max_median_interval_s": 60
+ },
+ "_clean": "Track cleaning and resampling (data/clean.py, M1): invalid values, statuses dropped and flagged (Rule 18), projection (UTM 32N), jump removal, segments, 10 s grid, 60 s smoothing, minimum speed.",
+ "episodes": {
+  "r_max_nm": 6.0,
+  "d_max_nm": 1.0,
+  "t_max_min": 20.0,
+  "k_enter": 3,
+  "k_exit": 3,
+  "t_hist_s": 300,
+  "companion_range_nm": 0.15,
+  "companion_course_deg": 10.0,
+  "companion_speed_frac": 0.15,
+  "companion_frac": 0.5
+ },
+ "_episodes": "Encounter episodes (data/encounters.py, M2): pair screening radius, DCPA and TCPA thresholds, entry and exit steps, own-ship history, escort runs.",
+ "changes": {
+  "merge_gap_s": 180,
+  "pre_s": 300,
+  "post_s": 1200,
+  "lead_s": 30,
+  "plateau": {
+   "smooth_s": 60,
+   "tol_psi_deg": 3.0,
+   "tol_speed_frac": 0.05,
+   "min_dwell_s": 60,
+   "merge_psi_deg": 5.0,
+   "merge_speed_frac": 0.1,
+   "onset_rate_deg_s": 0.03,
+   "onset_rate_speed_s": 0.0003,
+   "onset_smooth_s": 30,
+   "onset_dev_deg": 2.0,
+   "onset_dev_speed_frac": 0.03
+  },
+  "return_psi_deg": 8.0,
+  "return_frac": 0.4,
+  "return_speed_frac": 0.1,
+  "scene_radius_nm": 6.0,
+  "target_vel_window_s": 120,
+  "distances": {
+   "d_conf_nm": 0.45,
+   "d_safe": {
+    "mode": "fujii",
+    "k": 3.2,
+    "min_nm": 0.1,
+    "length": "max"
+   }
+  },
+  "dynamics": {
+   "model": "rate",
+   "Tn": 1.16,
+   "kR": 2.5,
+   "tau_s_per_m": 1.6,
+   "delay_s": 30,
+   "dt_s": 5,
+   "sim_max_min": 40,
+   "min_L_m": 10
+  },
+  "plane": {
+   "dmax_deg": 90,
+   "res_deg": 3,
+   "umin": 0.2,
+   "umax": 1.2,
+   "du": 0.05,
+   "settle_rule": true
+  },
+  "cpa_window_min": 30,
+  "conflict_rule": "plane"
+ },
+ "_changes": "Command changes (data/changes.py): episode merging, command plateaus and manoeuvre onset, decision instant (onset - lead_s), the scene (radius, observed velocity window), distances d_safe and d_conf, the response model and the action plane that label each change (avoid, adjust, switch, return, ...).",
+ "keep_raw": false,
+ "_keep_raw": "Keep the downloaded daily archives (several hundred MB each) after reading them."
+}

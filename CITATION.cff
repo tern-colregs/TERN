@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the paper below."
+title: "TERN: code of the paper 'TERN: Learning Human Interaction Behaviour for Rule-Governed Social Navigation at Sea'"
+type: software
+authors:
+  - family-names: Lu
+    given-names: Zhichen
+repository-code: "https://github.com/tern-colregs/TERN"
+url: "https://tern-colregs.github.io/"
+license: MIT
+version: 1.0.0
+preferred-citation:
+  type: article
+  title: "TERN: Learning Human Interaction Behaviour for Rule-Governed Social Navigation at Sea"
+  authors:
+    - family-names: Lu
+      given-names: Zhichen
+    - family-names: Stephenson
+      given-names: Matthew
+    - family-names: Chaffre
+      given-names: Thomas
+    - family-names: Clement
+      given-names: Benoit
+    - family-names: Tapus
+      given-names: Adriana
+  journal: "The International Journal of Robotics Research"
+  year: 2026

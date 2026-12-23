@@ -1,0 +1,8 @@
+# data and results are made by the commands (see README)
+/data/*
+!/data/README.md
+/results/
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/

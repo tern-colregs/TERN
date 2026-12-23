@@ -1,0 +1,72 @@
+{
+ "_about": "Settings of the method. Source of each value: [finding] measured from the crews by this code and reported as a result; [checked] engineering value checked against the record (stage analyze, check 'dynamics'); [rule] COLREGs; [chosen] set by hand. After a change, re-run from the first stage that uses the value (use a new --run name to keep the old results).",
+
+ "own_types": ["cargo", "tanker"],
+ "_own_types": "[chosen] Own ships studied: ships that sail a plan, so a change of command can be seen in the track.",
+ "own_len_m": 100,
+ "_own_len_m": "[chosen] Smallest length of an own ship (m).",
+ "big_types": ["cargo", "tanker", "passenger"],
+ "_big_types": "[finding] Large vessels. Crews act more often against them than against small craft (analyze: silent).",
+ "pilot_dist_nm": 0.1,
+ "_pilot_dist_nm": "[finding] A pilot boat this close (n mile) means a pilot transfer; the whole encounter is left out.",
+
+ "step": 3,
+ "_step": "[chosen] One decision every 3 track steps of 10 s = 30 s.",
+ "obs_steps": 12,
+ "_obs_steps": "[chosen] Velocity of another ship = mean of its last 12 track steps (120 s).",
+ "scene_radius_nm": 6,
+ "_scene_radius_nm": "[chosen] Ships farther away are not in the scene.",
+ "window_s": 1800,
+ "_window_s": "[chosen] The closest approach is looked for within this time (s).",
+
+ "response": {"t_head": 1.16, "k_rate": 2.5, "t_speed": 1.6, "delay_s": 30, "sim_dt_s": 5},
+ "_response": "[checked] Response of the own ship to a command. Heading time constant = t_head * L / U; largest rate of turn = U / (k_rate * L); speed time constant = t_speed * L seconds; delay_s between decision and manoeuvre; sim_dt_s integration step.",
+
+ "band_nm": 0.3,
+ "_band_nm": "[finding] The command in force is in conflict when the smallest DCPA over all ships is below this (n mile). The agent changes a command only while it is in conflict.",
+ "level_nm": 0.4,
+ "_level_nm": "[chosen] The records of the crews' turns and of the agent's commands note, for each side, the smallest turn that opens the DCPA field to this distance (n mile), whether it is compliant and whether it keeps the passing side. The side logit of the crews (stage fit) is counted on these columns. The agent does not decide with it.",
+
+ "turn_min_deg": 5,
+ "_turn_min_deg": "[chosen] Smallest course change counted as an action; smaller ones cannot be told from course keeping.",
+ "ample_quantile": 0.75,
+ "_ample_quantile": "[chosen] The study ablation (step need) examines a trigger the agent does not have: act as soon as the smallest compliant course change that leaves the band reaches this quantile of the crews' opening turns in the band (fit days; the turns are kept in models.pkl). 0.75: three of four first turns of the crews are not larger. The step reports in how many encounters that trigger would fire and what the crews did there.",
+ "du_min": 0.1,
+ "_du_min": "[chosen] Smallest speed change counted as an action (share of the plan speed). Equal to the merge threshold of the set-point rebuild (configs/data.json changes.plateau.merge_speed_frac = 0.1), so the crews' records and the agent's commands are counted alike (was 0.05).",
+ "gain_min_nm": 0.02,
+ "_gain_min_nm": "[chosen] An opening turn raises the DCPA of the limiting ship by more than this (n mile).",
+
+ "bins": {"dcpa_pred": [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.75, 1, 1.5, 100], "tcpa_min": [0, 3, 6, 9, 12, 15, 20, 30.01, 100], "dist_real": [0, 0.1, 0.2, 0.3, 0.5, 100], "dcpa_plan": [0, 0.2, 0.3, 0.4, 0.5, 0.75, 1, 1.5, 100]},
+ "_bins": "[chosen] Class limits: predicted DCPA (n mile) and TCPA (min) of table H; DCPA of the plan (n mile) of table B; real distance (n mile) of the classes in which stage analyze counts the crews' episodes.",
+ "shrink": 50,
+ "_shrink": "[chosen] Every cell of a table is pulled with the weight of this many steps towards a mean: a cell of table H towards the same cell of the table of all types, a cell of the table of all types and a cell of table B towards the mean of the whole table.",
+
+ "guard": {"dcpa_nm": 0.1, "tcpa_min": 6},
+ "_guard": "[finding] Emergency check, the second test of a step: after the ordinary avoidance (command in force inside the band and the draw of table H) and before the return request. If the limiting ship is below dcpa_nm and its TCPA below tcpa_min and the ordinary avoidance has not acted at this step, the agent acts without waiting for the table: it makes the same selection on the plane (the network: the smallest turn that leaves the band, by the plane check). dcpa_nm 0.1: crews pass no large vessel closer (check 'silent'). tcpa_min 6: fewer than 5 % of the crews' turns come later (check 'late').",
+
+ "versions": {
+  "agent":       {"when": "table", "take": "plane", "open": "crews", "back": "table", "label": "TERN: the agent of the paper", "short": "TERN"},
+  "agent_like":  {"when": "table", "take": "plane", "open": "band", "back": "table", "label": "Agent with the edge of the band (0.3 n mile) in place of the distance D", "short": "Band edge"},
+  "act_now":     {"when": "now", "take": "plane", "open": "crews", "back": "table", "label": "Agent that acts at once inside the band (probability 1 in place of table H)", "short": "Acts at once"},
+  "return_now":  {"when": "table", "take": "plane", "open": "crews", "back": "now", "label": "Agent that returns as soon as the return check allows (probability 1 in place of table B)", "short": "Returns at once"},
+  "agent_global": {"when": "table", "take": "plane", "open": "all", "back": "table", "label": "Agent with one distance D for every type of encounter (the median over all types, 0.52 n mile) in place of D by type", "short": "Global D"},
+  "net":         {"when": "net", "take": "net", "label": "Network (black box)", "short": "Network"}
+ },
+ "_versions": "A version is four choices. when: how it decides to act - 'table' (table H of the type of encounter gives the probability of acting at this step), 'now' (probability 1: it acts at the first step at which its command in force lies inside the band; the ablation of table H) or 'net' (the network gives the probability). take: how the command is chosen once it acts - 'plane' (selected on the action plane: among the course changes that open the distance to all ships and are compliant towards the limiting ship, the one nearest to the command in force; if no compliant course change leaves the band, the smallest slow-down that does) or 'net' (the network gives the side and the size; the plane check reads the command before it goes out). open: how far the selection opens the distance - 'crews' (the distance D the crews reach in this type of encounter) or 'band' (the edge of the band, 0.3 n mile; the ablation of D) or 'all' (one distance for every type: the median the crews reach over all types). back: the return to the plan - 'table' (table B gives the probability of requesting the return) or 'now' (probability 1: the request is made at every step off the plan, so the ship returns as soon as the return check allows it; the ablation of table B). A choice that is left out takes its first value (table, plane, crews, table), which is the agent of the paper. Fixed for every version: the predicted plane (the other ships go straight on), the emergency check and the return check. label, short: names in tables and figures.",
+
+ "main": "agent",
+ "_main": "[chosen] The agent of the paper (TERN). It reads the predicted plane (the other ships go straight on). Table H of the type of encounter decides when to act. The command is selected on the plane: safe towards all ships at the distance the crews reach, compliant towards the limiting ship, nearest to the command in force. It reads the course row first; if no compliant course change leaves the band it reads the speed column and slows down (Rule 8 (c) and (e); crews turn in 93 % of the cases in which both would do). Table B decides when to request the return to the plan.",
+
+ "kinds": ["agent", "agent_like", "net"],
+ "_kinds": "Versions run by stage validate and compared with the other methods in stage compare: the agent of the paper (TERN; it opens the distance to D, the distance the crews reach), the same agent with the edge of the band (0.3 n mile) in place of D (the third ablation of the paper), and the learned policy (a network that reads the ships themselves, with the plane check).",
+
+ "ablation": ["act_now", "return_now", "agent_global"],
+ "_ablation": "Versions run by 'tern experiments' (stage ablation): the ablations of the paper. Each one puts a fixed rule in the place of one table of the crews. act_now: probability 1 in place of table H (the ship acts at the first step at which its command in force lies inside the band; the selection on the plane, the distance D, the emergency check, table B and the return check are those of the agent). return_now: probability 1 in place of table B (the return is requested at every step off the plan, so the ship returns as soon as the return check allows it; everything else is the agent). The third ablation of the paper, the edge of the band in place of the distance D, is the version agent_like of stage validate. agent_global (added 2026-12-17): one distance D for every type of encounter, the median over all types (models.pkl reach['all']), in place of D by type: does setting D by type matter beyond the larger distance? One version costs about as much as one version of stage validate.",
+
+ "pairs": [["agent", "act_now", "table H: the crews' probability of acting in place of acting at once inside the band"],
+           ["agent", "return_now", "table B: the crews' probability of returning in place of returning as soon as the return check allows"],
+           ["agent", "agent_like", "distance D: opening to the distance of the crews in place of the edge of the band"],
+           ["agent", "agent_global", "distance D by type of encounter in place of one distance for all types (the median of all types)"],
+           ["agent", "net", "the agent instead of the network (several parts differ)"]],
+ "_pairs": "[with, without, part]: two versions that differ in one choice. The first three are the ablations of the paper: table H against acting at once, table B against returning at once, the distance D against the edge of the band. The last one is a bundle and is named as such: the agent against the network (moment, side, size, rule conditions, distance and speed all differ). The study 'ablation' reports the difference (with - without) of every measure with a 95 % interval. A pair is skipped when one of its versions has not been run."
+}

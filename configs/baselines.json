@@ -1,0 +1,98 @@
+{
+ "_about": "Settings of the other methods of stage compare. They use the same ships as the agent: the response model, the scene radius and the observation window of method.json. Values named 'paper' are taken from the publication of the method; the others are set here.",
+ "d_conf_nm": 0.45,
+ "_d_conf_nm": "Relevance distance (n mile): a COLREGs rule applies to a ship that would come within it (kvo: d_min of the rule selector). Lateral semi-axis of the AIS ship domain of Hoerteborn et al. 2019, J. Navigation 72(3).",
+ "d_safe": {
+  "mode": "fujii",
+  "k": 3.2,
+  "min_nm": 0.1,
+  "length": "max"
+ },
+ "_d_safe": "Safe distance of a pair (kvo: radius of the velocity obstacle). mode 'fujii' = k L with k = 3.2 (Fujii and Tanaka 1971), L = the longer of the two ships ('max') or the own ship ('own'), at least min_nm; mode 'fixed' uses 'nm'.",
+ "min_len_m": 50,
+ "_min_len_m": "Length assumed by zvo and ism for a ship whose length is unknown (m).",
+ "kvo": {
+  "t_max_min": 12
+ },
+ "_kvo": "Kuwata et al. 2014. t_max_min: a rule applies when the closest approach is within this time; also the horizon of the velocity obstacle. The paper gives no value (its boats are 10 m long). Decision every 10 s.",
+ "zvo": {
+  "dec_s": 5,
+  "sigma_T": 0.2,
+  "chi2_95": 5.991,
+  "sigma_sea": 0.0,
+  "d_nature_nm": 0.1,
+  "eps": 0.01,
+  "sigma_delta": 1.5,
+  "rudder_step_deg": 2,
+  "rudder_low_deg": 20,
+  "rudder_full_deg": 35,
+  "w_goal": 1,
+  "w_safe": 1000,
+  "w_col": 10,
+  "w_energy": 10,
+  "route_lookahead_s": 90
+ },
+ "_zvo": "Zhang et al. 2025 (Applied Ocean Research 163, 104753). Paper: dec_s 5 s, chi2 95 %, eps, sigma_delta 1.5 (T_Rule = 1.5 T_Emer), rudder step 2 deg, rudder limits 20 / 35 deg, weights w_goal 1, w_safe 1000, w_col 10, w_energy 10, d_nature 0.1 n mile. Set here: sigma_T (velocity uncertainty of the other ship, m/s), sigma_sea 0 (calm), route_lookahead_s.",
+ "ism": {
+  "dec_s": 10,
+  "t_react_s": 60,
+  "t_horizon_s": 420,
+  "r_factor": 3.0,
+  "d_headon_deg": 10,
+  "side_sector_deg": 112.5,
+  "overtake_orient_deg": 67.5,
+  "alpha_h1": 0.8,
+  "alpha_c1": 0.785,
+  "alpha_o1": 0.261,
+  "alpha_so": 0.005,
+  "t_so_s": 10,
+  "l_over_w": 6.9,
+  "mpc_horizon_s": 90,
+  "max_manoeuvre_min": 30
+ },
+ "_ism": "Krasowski et al. 2025 (arXiv 2501.04988) Table I and Krasowski and Althoff 2024 Table II. Paper: t_react_s, t_horizon_s, r = r_factor x length of the other ship, d_headon_deg (5 or 10), waypoint angles alpha_* (rad), stable heading alpha_so over t_so_s, l_over_w = length / width, mpc_horizon_s. Set here: max_manoeuvre_min ends a manoeuvre that never completes.",
+ "hbpvo": {
+  "dec_s": 5,
+  "sigma_p_m": 8.0,
+  "sigma_v": 1.0,
+  "confidence": 0.95,
+  "curve": {
+   "head-on": [
+    6.9,
+    0.2
+   ],
+   "crossing": [
+    4.1,
+    0.14
+   ],
+   "overtaking": [
+    6.3,
+    0.14
+   ]
+  },
+  "tcr_step_deg": 1,
+  "tcr_range_deg": {
+   "head-on": [
+    -90,
+    90
+   ],
+   "crossing": [
+    -90,
+    90
+   ],
+   "overtaking": [
+    -90,
+    90
+   ]
+  },
+  "k1": 1.0,
+  "k2": 1.0,
+  "hold": true,
+  "course_step_deg": 1,
+  "off_max_deg": 90,
+  "t_pred_s": 60,
+  "t_horizon_min": null,
+  "fit_min_n": 30
+ },
+ "_hbpvo": "Yuan et al. 2026 (Ocean Engineering 361, 126140), HB-PVO. Paper (its Table 1 and Fig. 12): dec_s 5 s; sigma_p_m 8 m and sigma_v 1 m/s (noise of the other ship's position and velocity); confidence 0.95 (a command is safe if its collision probability is at most 1 - confidence; the position buffer of the contact radius is the two-sided normal quantile of the confidence times sigma_p_m); curve = (alpha, beta) of the response factor for each type of encounter (used by hbpvo_pub; hbpvo fits them again on the fit days: stage compare, step curve). Li et al. 2022 (Reliab. Eng. Syst. Saf. 226, 108650; the risk TCR the paper uses): tcr_step_deg 1. Set here, the paper gives no value: k1, k2 (weights of the speed and the course deviation in the cost; 1 = the two terms as they are. Of 0.1, 0.25, 1, 4 and 16 for k2, the value 1 comes closest to the closest distances the paper reports for its scenarios S1-S3: python experiments/hbpvo_original.py --k2 0.1 0.25 1 4 16); tcr_range_deg (course changes TCR counts, from the planned course; both sides. Li et al. 2022 count starboard only in a head-on or crossing encounter; the risk then falls to zero as soon as the ship has turned, which the paper's Fig. 14b does not show); hold (true: while an encounter lasts - from the moment the planned course becomes unsafe towards a ship until the two ships open - the ship does not turn back towards the planned course; the paper names only 'no turn to port in a head-on encounter', but its ship keeps its course offset until the other ship has passed in all three scenarios S1-S3, and without this setting the closest distances of S1-S3 are 460 to 590 m; with it 550 to 980 m; the paper: 466 to 1309 m); course_step_deg (step of the reachable courses); off_max_deg (the ordered course stays within this of the planned course: the action plane of this study; Li et al. 2022 bound a course change by 90 deg too); t_pred_s (look-ahead of the fail-safe, after the order delay); t_horizon_min (null: no horizon, as the paper's Eq. 9; a number: a closest approach later than this does not count); fit_min_n (a type of encounter with fewer first actions on the fit days takes the curve of all types). Contact radius of a pair: d_safe above."
+}

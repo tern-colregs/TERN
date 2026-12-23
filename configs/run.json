@@ -1,0 +1,23 @@
+{
+ "_about": "Where the data is, where results go, and how much is run. Relative paths start at the folder that holds configs/.",
+
+ "data_dir": "data",
+ "_data_dir": "Data folder made by 'tern data': days/<YYYY-MM-DD>/ with tracks.parquet, static.parquet, reports.parquet, encounters.parquet, changes.parquet. Format and origin: data/README.md.",
+ "output_dir": "results",
+ "_output_dir": "Every run writes to <output_dir>/<run name>/ (run name: --run, default 'default'; the paper: 'default', plus 'causal' and 'dec30' for two checks, see README).",
+ "fit_end": "2026-07-22",
+ "_fit_end": "Last day used to fit the tables. Later days are the validation days.",
+
+ "workers": 16,
+ "_workers": "Processes used by the steps that go day by day (--workers overrides it).",
+ "n_draws": 5,
+ "_n_draws": "Runs of the agent per encounter (it is a random policy).",
+ "n_none": 150,
+ "_n_none": "Sampled validation encounters without conflict and without action (group Nout).",
+ "baselines": ["kvo", "zvo", "ism", "hbpvo", "hbpvo_pub", "keep"],
+ "_baselines": "Other methods of stage compare: kvo (Kuwata 2014), zvo (Zhang 2025), ism (Krasowski 2025), hbpvo (Yuan 2026, its response curve fitted on the fit days), hbpvo_pub (the same with the published curve), keep (keep the plan).",
+ "n_timing": 60,
+ "_n_timing": "Encounters used to measure the time of one decision (stage compare, step timing). They run one after the other in one process.",
+ "cases_per_kind": 4,
+ "_cases_per_kind": "Encounters written out in detail for each kind of gap (agent more crew-like, less crew-like, closest passages)."
+}
