@@ -13,6 +13,7 @@ What it does
      The tracks are read every 30 s, the same way for every method. Where a result table of the stages has the same run, the tool says
      whether it is the same run (closest distance of the own ship and the list of commands).
   2. For every run (tern/scene_metrics.py):
+        contact      do the hulls overlap (size and antenna place of the AIS static data)? pairs with a pilot boat or a tug apart
         safety       closest distance of every pair with a controlled ship, between the 30 s steps as well; the smallest = whole scene
         passing      pairs within 1 n mile in the keep run, valid on the crews' record: same side as the crews? completed?
         track        discrete Frechet distance of every controlled ship to its recorded track
@@ -43,7 +44,7 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "2026-11-29e"                                     # printed first, so the log shows which copy of the code ran
+VERSION = "2026-12-30a"                                     # printed first, so the log shows which copy of the code ran
 
 
 class ARGS:                                                   # settings of the step (tern evaluate --only scene; tern experiments for the causal and dec30 runs)
@@ -57,15 +58,17 @@ from tern import scene_metrics as sm                       # noqa: E402
 from tern.util import forced                                   # noqa: E402
 
 ABL = ("act_now", "return_now", "agent_like", "agent_global")                # the ablations of the paper: probability 1 in place of table H (acts at once inside the band), probability 1
-ORDER = ["crew", "agent", "net", "kvo", "zvo", "ism", "hbpvo", "hbpvo_pub", "keep", *ABL]          # in place of table B (returns as soon as the return check allows), edge of the band in place of D
+SERVICE = ("pilot", "tug", "towing")                         # ships that come alongside on purpose: their contacts are counted apart
+ORDER = ["crew", "agent", "net", "kvo", "zvo", "ism", "hbpvo", "hbpvo_pub", "sbmpc", "keep", *ABL]          # in place of table B (returns as soon as the return check allows), edge of the band in place of D
 NAME = dict(crew="Crews (recorded)", agent="TERN", net="Network", kvo="COLREGs-VO", zvo="VO primitives", ism="Rule predicates", hbpvo="HB-PVO", keep="No action",
             act_now="Acts at once (no table H)", return_now="Returns at once (no table B)", agent_like="Band edge as distance", agent_global="One D for all types", no_table="w/o table H", no_rules="w/o compliance",
-            hbpvo_pub="HB-PVO (published curve)")
+            hbpvo_pub="HB-PVO (published curve)", sbmpc="SB-MPC")
 GROUPS = dict(two="two-ship replay", multi_replay="multi-ship replay", replay="replay, all encounters", closed="multi-ship closed loop",
               closed2="closed loop, two or more controlled ships", replay_A="replay, group A (paper Table 8)")
-CMD = ("commands_per_ship", "avoid_per_ship", "returns_per_ship", "acting_share", "repeat_share", "updates_per_ship", "effort_deg_per_nm")          # the commands of a run (commands() below)
-MEAN = ["below_0.1", "below_0.2", "below_0.3", "observed_signature_agreement", "passage_completion", "completed_same_side_rate", "clear_and_same_side",
+CMD = ("commands_per_ship", "avoid_per_ship", "returns_per_ship", "acting_share", "repeat_share", "returned_share", "off_end_share", "updates_per_ship", "effort_deg_per_nm")          # the commands of a run (commands() below)
+MEAN = ["contact", "contact_service", "below_0.1", "below_0.2", "below_0.3", "observed_signature_agreement", "passage_completion", "completed_same_side_rate", "clear_and_same_side",
         "progress_ratio", "progress_plan_ratio", "cross_track_nm", "frechet_nm", *CMD]                # read as the mean over the encounters
+AGAIN = "repeat_per_returned"                                # repeat_share / returned_share
 QUANT = dict(system_min_median=("system_min_nm", "q", 0.5), system_min_q10=("system_min_nm", "q", 0.1), system_min_tail10=("system_min_nm", "tail", 0.1),
              frechet_median=("frechet_nm", "q", 0.5))                         # read on the weighted distribution of the runs
 
@@ -108,6 +111,8 @@ def commands(cmd):
         returns_per_ship    changes that end on the plan
         acting_share        ships with one command or more
         repeat_share        ships that leave the plan a second time: they had come back to it and turn away again
+        returned_share      ships that came back to the plan at least once
+        off_end_share       ships that are off the plan at the end of the run
     A run without a record of the commands (the crews) has no value."""
     c = None if cmd is None else np.asarray(cmd, float)
     if c is None or c.ndim != 3 or c.shape[0] == 0 or c.shape[1] < 2 or not np.isfinite(c).all():
@@ -117,7 +122,7 @@ def commands(cmd):
     # A counted change away from the plan is an avoidance command, one towards it a return. The first draft counted every change of
     # more than 0.25 deg or 0.01, which charged methods that re-plan often with their small corrections.
     from tern.config import DU_MIN, TURN_MIN
-    n, back, leave = np.zeros(len(c)), np.zeros(len(c)), np.zeros(len(c))
+    n, back, leave, home, off_end = (np.zeros(len(c)) for _ in range(5))
     for s_, ship in enumerate(c):
         last, was_off = (0.0, 1.0), False
         for o, u in ship:
@@ -128,13 +133,16 @@ def commands(cmd):
                 last = (o, u)
                 off = abs(last[0]) >= TURN_MIN - 1e-9 or abs(last[1] - 1) >= DU_MIN - 1e-9
                 leave[s_] += off and not was_off
+                home[s_] += was_off and not off
                 was_off = off
+        off_end[s_] = was_off
     # Every change of the command in force between two 30 s steps (more than 0.25 deg or 0.01), counted apart from the commands above:
     # the small corrections of a method that re-plans often, which a crew on the bridge would not give.
     upd = ((np.abs(np.diff(c[:, :, 0], axis=1)) > 0.25) | (np.abs(np.diff(c[:, :, 1], axis=1)) > 0.01)).sum(axis=1) \
         + ((np.abs(c[:, 0, 0]) > 0.25) | (np.abs(c[:, 0, 1] - 1.0) > 0.01))
     return dict(commands_per_ship=float(n.mean()), avoid_per_ship=float((n - back).mean()), returns_per_ship=float(back.mean()),
-                acting_share=float((n > 0).mean()), repeat_share=float((leave >= 2).mean()), updates_per_ship=float(upd.mean()))
+                acting_share=float((n > 0).mean()), repeat_share=float((leave >= 2).mean()),
+                returned_share=float((home > 0).mean()), off_end_share=float(off_end.mean()), updates_per_ship=float(upd.mean()))
 
 
 def effort(cmd, trk):
@@ -171,10 +179,21 @@ def one(D, M, pols, e, mode, opt):
     head = dict(date=e["date"], enc=int(e["enc"]), group=e["group"], mode=mode, sub=("closed" if mode == "closed" else "two" if near <= 1 else "multi_replay"),
                 n_other=len(rec), n_near=int(near), steps=int(S["N"]))
     R, H, P = [], [], []
+    size = [sm.hull(*D.dim[m]) if m in D.dim else None for m in ids]
+    size = [sm.hull(s["L"], None, None, None, None, None) if z is None and s["L"] else z for s, z in zip(S["ships"], size)]
+    service, h_rec, nc = [s["type"] in SERVICE for s in S["ships"]], [sm.courses(q) for q in rec], len(ctrl)
     for (who, n), r in S["runs"].items():
         if who not in opt["methods"]:
             continue
         p, s, row = sm.measure(r["trk"][:, :, :2], ref, crew, rec, psi, U, dt=X.T30)
+        xy, hd = r["trk"][:, :, :2], np.radians(r["trk"][:, :, 2])
+        for q in p:
+            i_, j_ = q["i"], q["j"]
+            other, h_other = (xy[j_], hd[j_]) if j_ < nc else (rec[j_ - nc], h_rec[j_ - nc])
+            q["contact"] = bool(np.isfinite(q["d_m"]) and q["d_m"] < 1000 and sm.contact(xy[i_], hd[i_], other, h_other, size[i_], size[j_]))
+            q["service"], q["size_known"] = service[i_] or service[j_], size[i_] is not None and size[j_] is not None
+        row.update(contact=float(any(q["contact"] and not q["service"] for q in p)), contact_service=float(any(q["contact"] and q["service"] for q in p)),
+                   near_size_unknown=int(sum(q["d_m"] < 0.1 * sm.NM and not q["size_known"] for q in p)))
         key = dict(head, who=who, draw=int(n))
         R.append(dict(key, **row, **commands(r.get("cmd")), effort_deg_per_nm=effort(r.get("cmd"), r["trk"]),
                       same=S.get("same", {}).get((who, n), np.nan), error=""))
@@ -191,7 +210,7 @@ def day_task(a):
     t0 = time.time()
     from tern.core import plane as ap
     from tern.agent import Policy
-    from tern.config import OUT
+    from tern.config import CLOSED, OUT
     f = OUT / "scene_metrics" / "days" / f"{day}.pkl"
     spec = dict(version=VERSION, methods=opt["methods"], modes=opt["modes"], draws=opt["draws"], ids=[int(e["enc"]) for e in recs])
     if f.exists() and not opt["redo"]:
@@ -211,7 +230,7 @@ def day_task(a):
     R, H, P, failed = [], [], [], []
     for e in recs:
         for mode in opt["modes"]:
-            if mode == "closed" and e["group"] not in ("A", "Nin"):
+            if mode == "closed" and e["group"] not in CLOSED:
                 continue
             try:
                 r, h, p = one(D, M, pols, e, mode, opt)
@@ -264,6 +283,10 @@ def summary(R, methods, n_boot, expect):
                 with np.errstate(invalid="ignore", divide="ignore"):
                     B[(m, k)] = (W @ s) / (W @ n)
                 out[k] = dict(ci(B[(m, k)]), n=int(len(E)))
+            if (m, "repeat_share") in B and (m, "returned_share") in B:      # of the ships that came back to the plan: left it again (both means over the encounters)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    B[(m, AGAIN)] = B[(m, "repeat_share")] / B[(m, "returned_share")]
+                out[AGAIN] = ci(B[(m, AGAIN)])
             for k, (col, how, q) in QUANT.items():           # on the weighted runs: a run weighs 1 / (runs of its encounter)
                 v = Q[col].to_numpy(float)
                 ok = np.isfinite(v)
@@ -286,7 +309,7 @@ def summary(R, methods, n_boot, expect):
             J[g]["methods"][m] = out
         for m in methods:                                    # TERN minus the method, on the same draws of the days
             if m != "agent" and m in J[g]["methods"] and "agent" in J[g]["methods"]:
-                J[g]["diff"][m] = {k: ci(B[("agent", k)] - B[(m, k)]) for k in list(MEAN) + list(QUANT) if ("agent", k) in B and (m, k) in B}
+                J[g]["diff"][m] = {k: ci(B[("agent", k)] - B[(m, k)]) for k in list(MEAN) + [AGAIN] + list(QUANT) if ("agent", k) in B and (m, k) in B}
     return J
 
 
@@ -303,17 +326,22 @@ def text(J, methods, note):
         for m in M:
             r = S["methods"][m]
             L.append(f"| {NAME.get(m, m)} | {r['n_enc']} | {r['n_runs']} | {f(r, 'below_0.1', 100, 1)} | {f(r, 'below_0.2', 100, 1)} | {f(r, 'below_0.3', 100, 1)} | {f(r, 'system_min_median')} | {f(r, 'system_min_tail10')} |")
+        L += ["", "| method | hulls overlap (%) | the same with a pilot boat or tug (%) |", "|---|---|---|"]
+        for m in M:
+            r = S["methods"][m]
+            L.append(f"| {NAME.get(m, m)} | {f(r, 'contact', 100, 2)} | {f(r, 'contact_service', 100, 2)} |")
         L += ["", "### Likeness to the crews and cost", "",
               "| method | same side (%) | encounters with such pairs | completed, same side (%) | Frechet, median | progress | offset from the plan line |", "|---|---|---|---|---|---|---|"]
         for m in M:
             r = S["methods"][m]
             L.append(f"| {NAME.get(m, m)} | {f(r, 'observed_signature_agreement', 100, 1)} | {r['n_passing']} | {f(r, 'completed_same_side_rate', 100, 1)} | {f(r, 'frechet_median')} | {f(r, 'progress_ratio')} | {f(r, 'cross_track_nm')} |")
         L += ["", "### Commands (per controlled ship; read from the command in force at every step)", "",
-              "| method | ships with a command (%) | commands per ship | returns to the plan per ship | ships that leave the plan again after a return (%) |", "|---|---|---|---|---|"]
+              "| method | ships with a command (%) | commands per ship | returns to the plan per ship | ships that leave the plan again after a return (%) | ships that returned (%) | of these: left again (%) | off the plan at the end (%) |", "|---|---|---|---|---|---|---|---|"]
         for m in M:
             r = S["methods"][m]
             if "commands_per_ship" in r:
-                L.append(f"| {NAME.get(m, m)} | {f(r, 'acting_share', 100, 1)} | {f(r, 'commands_per_ship')} | {f(r, 'returns_per_ship')} | {f(r, 'repeat_share', 100, 1)} |")
+                L.append(f"| {NAME.get(m, m)} | {f(r, 'acting_share', 100, 1)} | {f(r, 'commands_per_ship')} | {f(r, 'returns_per_ship')} | {f(r, 'repeat_share', 100, 2)} | "
+                         f"{f(r, 'returned_share', 100, 1)} | {f(r, AGAIN, 100, 2)} | {f(r, 'off_end_share', 100, 1)} |")
         if S["diff"]:
             L += ["", "### TERN minus the method (same draws of the days)", "",
                   "| method | below 0.2 (points) | below 0.3 (points) | lowest 10 %: mean | same side (points) | Frechet, median | progress | offset | commands per ship | leave the plan again (points) |",
@@ -337,7 +365,7 @@ def main():
     (base / "days").mkdir(parents=True, exist_ok=True)
     log.info(f"scene_metrics code {VERSION} in {HERE}")
     have = ["crew", "keep"] + list(VERSIONS) + [b for b in BASELINES if b != "keep"]
-    methods = [m for m in (ARGS.methods or ORDER) if m in have]
+    methods = [m for m in (ARGS.methods or ORDER + [k for k in config.ABLATION if k not in ORDER]) if m in have]
     left = [m for m in (ARGS.methods or []) if m not in have]
     if left:
         log.info(f"   not a method of this run: {left}")
@@ -394,7 +422,7 @@ def main():
     bad = R[R["error"] != ""]
     log.info("[scene_metrics 3/3] summary")
     exp = {}
-    for g, grp in (("replay", None), ("closed", ("A", "Nin"))):
+    for g, grp in (("replay", None), ("closed", config.CLOSED)):
         n = len(E if grp is None else E[E["group"].isin(grp)]) if not (ARGS.days or ARGS.limit or ARGS.ids) else 0
         exp.update({(g, m): n for m in methods})
     J = summary(R, methods, ARGS.boot, exp)

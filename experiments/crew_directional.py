@@ -14,7 +14,7 @@ This script counts the crews' commands with the methods' rule:
   in groups A and Nin, where the own ship's role towards that ship is HO, GW or SO.
 Compliance is plane.comply_cmd on the passing class of the limiting ship under the crew's actual new command (acts: s_new)
 and the course change (0 for a change of speed alone), the same reading as the methods' commands.
-The role is recomputed for every change as plane.rows_day computes it (colregs_role at the decision step).
+The role is that of steps.parquet at the decision step (as plane.rows_day); a change without such a step: colregs_role at the change.
 
 Also printed: the draft definition (reproduces 74.02 %, 512), the agreement of the recomputed roles with the draft's roles,
 the make-up of the new set (turn / speed / both, inside the band, raises the DCPA), and TERN and Network from compare.json.
@@ -23,7 +23,7 @@ Interval: the 70 test days drawn with replacement (--boot times).
 Usage:
   tern experiments --only crew_ck
   python experiments/crew_directional.py --check       quick test on 3 days
-Writes output/<run>/crew_ck.json.
+Writes results/<run>/crew_ck.json.
 """
 from _common import DAYS, OUT, RESULTS, RUN, WORKERS          # noqa: E402,F401
 import argparse
@@ -127,7 +127,10 @@ def main():
     for _, r, _ in parallel(role_day, tasks, a.workers, "crew roles"):
         got += r
     X = X.merge(pd.DataFrame(got), on=["date", "enc", "i"], how="left")
-    X["role"] = X["role_new"].fillna("")
+    Q = pd.read_parquet(OUT / "steps.parquet", columns=["date", "enc", "ev_i", "acted", "role"])      # the type of encounter at the decision instant (overtaking relations kept)
+    Q = Q[(Q["acted"] == 1) & (Q["role"] != "")].rename(columns={"ev_i": "i", "role": "role_step"})[["date", "enc", "i", "role_step"]].drop_duplicates(["date", "enc", "i"])
+    X = X.merge(Q, on=["date", "enc", "i"], how="left")
+    X["role"] = X["role_step"].fillna(X["role_new"]).fillna("")
     X["ok"] = [bool(ap.comply_cmd(r.role, [int(r.s_new)], [float(r.turn) if abs(r.turn) >= TURN - 1e-9 else 0.0])[0])
                if r.role in NAMED and np.isfinite(r.s_new) else False for r in X.itertuples()]
     new = summary(X, days, W)

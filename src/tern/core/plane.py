@@ -14,9 +14,9 @@ import pandas as pd
 from pyproj import Transformer
 
 from tern.config import (DELAY, DELTA, DT, EVENTS, K_RATE, KN, NM, OBS, OUT, OWN_LEN, OWN_TYPES, R_SCENE, ROOT, SIM_DT, STEP, T_HEAD,
-                    T_SPEED, USET, WIN, DU_MIN)
+                    T_SPEED, USET, WIN, DU_MIN, OT_END, OT_START, SKIP_PASSED, WARM)
 from tern import core as T
-from tern.core import Ship, TrackStore, colregs_role
+from tern.core import Relations, Ship, TrackStore, colregs_role
 
 
 OBS_MODE = os.environ.get("TERN_OBS", "track")
@@ -49,12 +49,28 @@ class Day:
         st = pd.read_parquet(d / "static.parquet")
         self.L = dict(zip(st["mmsi"].astype(int), st["length"]))
         self.typ = dict(zip(st["mmsi"].astype(int), st["ship_type"]))
+        self.dim = {int(m): v for m, *v in st.reindex(columns=["mmsi", "length", "width", "a", "b", "c", "d"]).itertuples(index=False)}      # size and place of the antenna
         r = pd.read_parquet(d / "reports.parquet", columns=["mmsi", "t", "lat", "lon", "sog", "cog", "cls", "status"])
         r = r[(r["sog"] < 102) & (r["cog"] < 360)].sort_values("t", kind="stable")
         x, y = Transformer.from_crs("EPSG:4326", "EPSG:25832", always_xy=True).transform(r["lon"].to_numpy(), r["lat"].to_numpy())
         v, c = r["sog"].to_numpy(float) * KN, np.radians(r["cog"].to_numpy(float))
         self.r = dict(t=r["t"].to_numpy(float), mmsi=r["mmsi"].to_numpy(np.int64), x=x, y=y, vx=v * np.sin(c), vy=v * np.cos(c),
                       cls=r["cls"].to_numpy(), status=r["status"].to_numpy())
+        self.seen = {}                                         # what targets() reads at a step, for the steps used last
+
+    def at(self, k):
+        """Track rows and reports of step k: rows, first report of the window, ships of the window, every ship once, its latest report.
+        They depend on the step alone, and the runs of one encounter pass the same steps many times."""
+        w = self.seen.get(k)
+        if w is None:
+            r, t = self.r, k * DT
+            a, b = np.searchsorted(r["t"], t - OBS * DT, "left"), np.searchsorted(r["t"], t, "right")
+            mm = r["mmsi"][a:b]
+            u, first = np.unique(mm[::-1], return_index=True)
+            if len(self.seen) >= 1000:
+                self.seen.clear()
+            w = self.seen[k] = (self.store.snapshot(k), a, mm, u, b - 1 - first)
+        return w
 
     def own(self, ego, k):
         s = self.store
@@ -68,7 +84,8 @@ class Day:
     def targets(self, ego, k, op):
         """Ships within the scene radius at step k: (mmsi, source, rel. position, velocity, status)."""
         s, out, seen = self.store, [], {int(ego)}
-        for j in s.snapshot(k):
+        rows, a, mm, u, last = self.at(k)
+        for j in rows:
             m = int(s.mmsi[j])
             if m in seen:
                 continue
@@ -77,11 +94,7 @@ class Day:
             if np.hypot(*p) < R_SCENE:
                 out.append((m, "track", p, np.array([s.svx[j], s.svy[j]]), ""))
         r, t = self.r, k * DT
-        a, b = np.searchsorted(r["t"], t - OBS * DT, "left"), np.searchsorted(r["t"], t, "right")
-        if b > a:
-            mm = r["mmsi"][a:b]
-            u, first = np.unique(mm[::-1], return_index=True)
-            last = b - 1 - first                               # latest report of every ship in the window
+        if len(mm):
             near = np.hypot(r["x"][last] - op[0], r["y"][last] - op[1]) < R_SCENE + 500.0
             for m, il in zip(u[near], last[near]):
                 if int(m) in seen:
@@ -203,6 +216,61 @@ def cpa(day, ego, k, L_own, psi_plan, U_plan, old, cmds, own=None, tg=None, real
     return tg, sim
 
 
+def field(sim):
+    """DCPA of every ship (rows) for every command (columns) as m_t(c) reads it (m). A ship whose TCPA under a command is 0 is moving
+    away and does not count for that command: inf (configs/method.json, skip_passed). The smallest value of a column is m_t(c)."""
+    return np.where(sim["tmin"] <= 0, np.inf, sim["dmin"]) if SKIP_PASSED else sim["dmin"]
+
+
+def relations(D=None, ego=None, k0=None):
+    """The overtaking relations of ship ego at step k0 (core.Relations), brought up to date on the recorded tracks of the WARM steps before
+    it: a relation can be older than the run. Before k0 the TCPA is that of both ships going straight on. Without D: no history."""
+    rel = Relations(OT_START, OT_END)
+    if D is None or WARM <= 0 or OT_START <= 0:
+        return rel
+    seen = D.__dict__.setdefault("relations_at", {})         # the same ship and start for every run of an encounter: read once
+    key = (int(ego), int(k0))
+    if key not in seen:
+        for k in range(int(k0) - WARM // STEP * STEP, int(k0), STEP):
+            o = D.own(ego, k)
+            tg = D.targets(ego, k, o[0]) if o is not None else []
+            if tg:
+                p, w = np.array([x[2] for x in tg]), np.array([x[3] for x in tg]) - o[1]
+                ww = (w ** 2).sum(axis=1)
+                rel.update(o[1], tg, np.clip(np.where(ww > 1e-12, -(p * w).sum(axis=1) / np.maximum(ww, 1e-12), 0.0), 0.0, WIN))
+        seen[key] = dict(rel.kept)
+    rel.kept = dict(seen[key])
+    return rel
+
+
+def crew_steps(D, E, S):
+    """Every 30 s step of the crews' encounters of one day, in the order of time (the type of encounter depends on what came before).
+    E = encounters (index enc), S = their commands (setpoints). Yields one list per command in force: (enc, e, r, nxt, event, k_stop,
+    cmd, dev, [(k, res, types)]); res = cpa() of the command in force (and of the plan, if the command is off the plan), types = type of
+    encounter towards every ship. The steps of a command are counted back from its end, so its last step is the decision instant of
+    the next change."""
+    for enc, g in S[S["enc"].isin(E.index)].sort_values(["enc", "i"]).groupby("enc"):
+        e = E.loc[enc]
+        psi, U = np.radians(e["psi_plan"]), e["U_plan_kn"] * KN
+        g = g.reset_index(drop=True)
+        rel = relations(D, g["ego"].iloc[0], int(g["k_d"].iloc[0]))
+        for n in range(len(g)):
+            r = g.iloc[n]
+            if r["kind"] not in ["start"] + EVENTS[:-1]:        # nothing is sampled after 'post' or 'out_of_plane'
+                break
+            nxt = g.iloc[n + 1] if n + 1 < len(g) else None
+            event = nxt is not None and nxt["kind"] in EVENTS
+            k_stop = int(nxt["k_d"]) if nxt is not None else int(e["k_end"])
+            cmd = (float(r["dpsi"]), float(r["u"]))
+            dev = abs(cmd[0]) >= 5 or abs(cmd[1] - 1) >= DU_MIN   # the command in force is away from the plan (same test as agent.py)
+            out = []
+            for k in range(k_stop, int(r["k_d"]), -STEP)[::-1]:
+                res = cpa(D, r["ego"], k, e["L_own"], psi, U, cmd, [cmd, (0.0, 1.0)] if dev else [cmd])
+                if res is not None:
+                    out.append((k, res, rel.update(D.own(r["ego"], k)[1], res[0], res[1]["tmin"][:, 0]) if res[0] else []))
+            yield enc, e, r, nxt, event, k_stop, cmd, dev, out
+
+
 def encounters(day):
     """Encounters of the own ships studied (cargo ships and tankers of 100 m or more), without the encounters with a pilot
     transfer (exclude.parquet, written by stage collect): there the own ship slows down and turns for the pilot."""
@@ -259,44 +327,26 @@ def steps_day(day):
     S = pd.read_parquet(d / "changes.parquet", columns=["enc", "ego", "i", "kind", "k_d", "dpsi", "u"])
     D = Day(day)
     rows = []
-    for enc, g in S[S["enc"].isin(E.index)].sort_values(["enc", "i"]).groupby("enc"):
-        e = E.loc[enc]
-        psi, U = np.radians(e["psi_plan"]), e["U_plan_kn"] * KN
-        g = g.reset_index(drop=True)
-        for n in range(len(g)):
-            r = g.iloc[n]
-            if r["kind"] not in ["start"] + EVENTS[:-1]:        # nothing is sampled after 'post' or 'out_of_plane'
-                break
-            nxt = g.iloc[n + 1] if n + 1 < len(g) else None
-            event = nxt is not None and nxt["kind"] in EVENTS
-            k_stop = int(nxt["k_d"]) if nxt is not None else int(e["k_end"])
-            cmd = (float(r["dpsi"]), float(r["u"]))
-            for k in range(k_stop, int(r["k_d"]), -STEP):
-                dev = abs(cmd[0]) >= 5 or abs(cmd[1] - 1) >= DU_MIN   # the command in force is away from the plan (same test as agent.py)
-                res = cpa(D, r["ego"], k, e["L_own"], psi, U, cmd, [cmd, (0.0, 1.0)] if dev else [cmd])
-                if res is None:
-                    continue
-                row = dict(date=day, enc=int(enc), seg=int(r["i"]), ego=int(r["ego"]), k=int(k), acted=int(event and k == k_stop),
-                           ev_i=(int(nxt["i"]) if event else -1), dev=bool(dev), cmd_dpsi=cmd[0], cmd_u=cmd[1], m_plan=np.nan, tau_plan=np.nan,
-                           role="", tgt_kn=np.nan, type_j="", n_ships=0, rng=np.nan, m=np.nan, tau=np.nan, side=0, src="", n05=0, m_trk=np.nan)
-                tg, sim = res
-                if tg:
-                    dm, tm = sim["dmin"][:, 0], sim["tmin"][:, 0]
-                    row.update(n_ships=len(tg), rng=float(min(np.hypot(*x[2]) for x in tg)))
-                    app = np.flatnonzero(tm > 0)                 # ships still approaching under the command in force
-                    if len(app):
-                        j = int(app[np.argmin(dm[app])])
-                        trk = np.array([tg[q][1] == "track" for q in app])
-                        ov = D.own(r["ego"], k)[1]
-                        row.update(role=colregs_role(Ship("own", np.zeros(2), float(np.arctan2(ov[0], ov[1])), float(np.hypot(*ov))),
-                                                     Ship("j", tg[j][2], float(np.arctan2(tg[j][3][0], tg[j][3][1])), float(np.hypot(*tg[j][3])))),
-                                   tgt_kn=float(np.hypot(*tg[j][3]) / KN), type_j=str(D.typ.get(tg[j][0]) or "unknown"))
-                        row.update(m=float(dm[j]), tau=float(tm[j]), side=int(sim["lab"][j, 0]), src=tg[j][1], n05=int((dm[app] < 0.5 * NM).sum()),
-                                   m_trk=(float(dm[app][trk].min()) if trk.any() else np.nan))
-                    if dev:                                      # what going back to the plan now would give
-                        jp = int(np.argmin(sim["dmin"][:, 1]))
-                        row.update(m_plan=float(sim["dmin"][jp, 1]), tau_plan=float(sim["tmin"][jp, 1]))
-                rows.append(row)
+    for enc, e, r, nxt, event, k_stop, cmd, dev, steps in crew_steps(D, E, S):
+        for k, res, types in reversed(steps):
+            row = dict(date=day, enc=int(enc), seg=int(r["i"]), ego=int(r["ego"]), k=int(k), acted=int(event and k == k_stop),
+                       ev_i=(int(nxt["i"]) if event else -1), dev=bool(dev), cmd_dpsi=cmd[0], cmd_u=cmd[1], m_plan=np.nan, tau_plan=np.nan,
+                       role="", tgt_kn=np.nan, type_j="", n_ships=0, rng=np.nan, m=np.nan, tau=np.nan, side=0, src="", n05=0, m_trk=np.nan)
+            tg, sim = res
+            if tg:
+                dm, tm = sim["dmin"][:, 0], sim["tmin"][:, 0]
+                row.update(n_ships=len(tg), rng=float(min(np.hypot(*x[2]) for x in tg)))
+                app = np.flatnonzero(tm > 0)                 # ships still approaching under the command in force
+                if len(app):
+                    j = int(app[np.argmin(dm[app])])
+                    trk = np.array([tg[q][1] == "track" for q in app])
+                    row.update(role=types[j], tgt_kn=float(np.hypot(*tg[j][3]) / KN), type_j=str(D.typ.get(tg[j][0]) or "unknown"))
+                    row.update(m=float(dm[j]), tau=float(tm[j]), side=int(sim["lab"][j, 0]), src=tg[j][1], n05=int((dm[app] < 0.5 * NM).sum()),
+                               m_trk=(float(dm[app][trk].min()) if trk.any() else np.nan))
+                if dev:                                      # what going back to the plan now would give
+                    jp = int(np.argmin(sim["dmin"][:, 1]))
+                    row.update(m_plan=float(sim["dmin"][jp, 1]), tau_plan=float(sim["tmin"][jp, 1]))
+            rows.append(row)
     return day, rows, time.time() - t0
 
 
@@ -403,7 +453,7 @@ def pick(m_row, ok_row, D, band, m_old, least=0.0):
 
 
 def role_ahead(ov, pj, vj, sim, j, n):
-    """COLREGs role of the own ship towards ship j now, and along the first n commands: own ship ahead of j at the CPA?"""
+    """COLREGs role of the own ship towards ship j read from the present geometry alone, and along the first n commands: own ship ahead of j at the CPA?"""
     role = colregs_role(Ship("own", np.zeros(2), float(np.arctan2(ov[0], ov[1])), float(np.hypot(*ov))),
                         Ship("j", pj, float(np.arctan2(vj[0], vj[1])), float(np.hypot(*vj))))
     tv = vj / (np.hypot(*vj) or 1.0)
@@ -421,6 +471,10 @@ def rows_day(day):
     if not len(C):
         return day, [], time.time() - t0
     E = pd.read_parquet(ROOT / day / "encounters.parquet").set_index("enc")
+    # the type of encounter at a change: that of its decision instant in steps.parquet (it depends on the steps before)
+    Q = pd.read_parquet(OUT / "steps.parquet", columns=["date", "enc", "ev_i", "acted", "role"], filters=[("date", "==", day)])
+    Q = Q[(Q["acted"] == 1) & (Q["role"] != "")]
+    types = dict(zip(zip(Q["enc"], Q["ev_i"]), Q["role"]))
     D = Day(day)
     rows = []
     for r in C.itertuples():
@@ -433,11 +487,12 @@ def rows_day(day):
             continue
         tg, sim = res
         j = [x[0] for x in tg].index(int(r.mmsi))
-        dm = sim["dmin"]
+        dm, fd = sim["dmin"], field(sim)
         _, ov = D.own(r.ego, int(r.k_d))
         role, ahead = role_ahead(ov, tg[j][2], tg[j][3], sim, j, len(DELTA))
-        rows.append(dict(date=day, enc=r.enc, i=r.i, role=role, ahead_row=ahead, m_row=dm[:, :len(DELTA)].min(axis=0).astype(np.float32),
-                         m_col=dm[:, len(DELTA):].min(axis=0).astype(np.float32),
+        role = types.get((r.enc, r.i), role)
+        rows.append(dict(date=day, enc=r.enc, i=r.i, role=role, ahead_row=ahead, m_row=fd[:, :len(DELTA)].min(axis=0).astype(np.float32),
+                         m_col=fd[:, len(DELTA):].min(axis=0).astype(np.float32),
                          dj_row=dm[j, :len(DELTA)].astype(np.float32), sj_row=sim["lab"][j, :len(DELTA)].astype(np.int8),
                          tj_row=sim["tmin"][j, :len(DELTA)].astype(np.float32),
                          # every ship that comes within 1 n mile for some command of the row: DCPA and passing side along the row

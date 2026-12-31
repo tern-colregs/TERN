@@ -10,6 +10,7 @@ Between two steps that follow each other a ship goes straight; nothing is measur
     cross_track(P, psi)          largest offset from the line of the plan course through the first point (m)
     lower_tail_mean(g, w, q)     weighted mean of the lowest share q of the values (a value on the border counts with part of its weight)
     wquantile(g, w, q)           weighted quantile
+    contact(P, Q, sP, sQ)        do the hulls of two ships overlap at some moment (tracks with heading, size and antenna place)
     measure(...)                 everything for one run: rows per pair, per controlled ship, and one row for the run
 
 Three sets of pairs are kept apart (measure):
@@ -93,6 +94,66 @@ def frechet(P, Q):
             G[j] = max(Di[j], min(lo[j - 1], G[j - 1]))
         F = G
     return float(F[-1])
+
+
+L_OVER_W = 6.9                                               # length / width of a ship whose width is not known (configs/baselines.json, ism.l_over_w)
+
+
+def hull(length, width, a, b, c, d):
+    """Distances (m) from the AIS reference point of a ship to her bow, stern, port and starboard side. a, b, c, d = the values of the static
+    AIS message; where they do not say where the antenna is (a or c is 0 or missing), the reference point is taken amidships. None: the
+    length is not known."""
+    z = lambda v: float(v) if v is not None and np.isfinite(float(v)) else 0.0
+    a, b, c, d, length, width = z(a), z(b), z(c), z(d), z(length), z(width)
+    length, width = length or a + b, width or c + d
+    if length <= 0:
+        return None
+    width = width or length / L_OVER_W
+    ab = (a, b) if a > 0 and a + b > 0 else (length / 2, length / 2)
+    cd = (c, d) if c > 0 and c + d > 0 else (width / 2, width / 2)
+    return ab + cd
+
+
+def courses(P):
+    """Direction of motion (rad, from north, clockwise) at every step of a track without a heading, from its positions."""
+    v = np.diff(P[:, :2], axis=0)
+    h = np.arctan2(v[:, 0], v[:, 1])
+    h = np.r_[h, h[-1:]] if len(h) else np.full(len(P), np.nan)
+    miss = ~np.isfinite(h)
+    h[1:][miss[1:]] = h[:-1][miss[1:]]                       # the last step of a block: the direction it was reached with
+    return h
+
+
+def _corners(xy, h, s):
+    f, r = np.c_[np.sin(h), np.cos(h)], np.c_[np.cos(h), -np.sin(h)]                  # ahead, to starboard
+    return np.stack([xy + f * s[0] + r * s[3], xy + f * s[0] - r * s[2], xy - f * s[1] - r * s[2], xy - f * s[1] + r * s[3]], axis=1), f, r
+
+
+def contact(P, hP, Q, hQ, sP, sQ, n=30):
+    """Do two hulls overlap? P, Q: positions (N + 1, 2) of the AIS reference points; hP, hQ: headings (rad) at the same steps; sP, sQ =
+    hull(...). Each hull is the rectangle around its reference point. Between two steps both ships go straight and turn evenly; every
+    interval in which the reference points come close enough is read at n + 1 moments (n = 30: every second). False if a size is unknown."""
+    if sP is None or sQ is None:
+        return False
+    reach = np.hypot(max(sP[:2]), max(sP[2:])) + np.hypot(max(sQ[:2]), max(sQ[2:]))
+    ok = _valid(P) & _valid(Q) & np.isfinite(hP) & np.isfinite(hQ)
+    t = np.linspace(0.0, 1.0, n + 1)
+    turn = lambda a, b: a + ((b - a + np.pi) % (2 * np.pi) - np.pi) * t
+    for i in np.flatnonzero(ok[:-1] & ok[1:]):
+        r0, dr = Q[i] - P[i], (Q[i + 1] - P[i + 1]) - (Q[i] - P[i])
+        w = float(dr @ dr)
+        a = float(np.clip(-(r0 @ dr) / w, 0.0, 1.0)) if w > 0 else 0.0
+        if np.hypot(*(r0 + a * dr)) > reach:
+            continue
+        A, fA, rA = _corners(P[i] + t[:, None] * (P[i + 1] - P[i]), turn(hP[i], hP[i + 1]), sP)
+        B, fB, rB = _corners(Q[i] + t[:, None] * (Q[i + 1] - Q[i]), turn(hQ[i], hQ[i + 1]), sQ)
+        apart = np.zeros(n + 1, bool)
+        for ax in (fA, rA, fB, rB):                          # two rectangles are apart if one of these four directions separates them
+            u, v = np.einsum("tcx,tx->tc", A, ax), np.einsum("tcx,tx->tc", B, ax)
+            apart |= (u.max(1) < v.min(1)) | (v.max(1) < u.min(1))
+        if not apart.all():
+            return True
+    return False
 
 
 def block(ok):

@@ -59,6 +59,8 @@ def run(scen, c, fixed=None):
     """One scenario with HB-PVO (fixed = None) or with a constant response factor. Returns the closest distance to every other
     ship (m), its time, the risk at the start, the mean risk and the largest distance from the first course line."""
     old, B["d_safe"] = B["d_safe"], dict(mode="fixed", nm=RADIUS / NM)
+    own_safe, B["hbpvo"]["d_safe"] = B["hbpvo"].get("d_safe"), None       # the contact radius of the paper's scenarios, not the distance of our main table,
+    c = dict(c, t_horizon_min=None)                                       # and no limit on the time ahead, as published
     sight = 6 * NM if scen.startswith("R") else 1e9
     try:
         own_, others, seconds, _ = SCEN[scen]
@@ -84,7 +86,7 @@ def run(scen, c, fixed=None):
         return dict(dmin=dmin, tmin=tmin, tcr0=float(L[0, 1]), tcr_mean=float(L[:, 1].mean()), omega_max=float(L[:, 0].max()), dev=dev,
                     states={k: int(sum(x[4] == k for x in ctrl.log)) for k in ("feasible", "hard turn", "fail-safe")})
     finally:
-        B["d_safe"] = old
+        B["d_safe"], B["hbpvo"]["d_safe"] = old, own_safe
 
 
 def table(c):

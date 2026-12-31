@@ -1,13 +1,15 @@
 """
-Three published methods, written for the same ships and the same dynamics as the agent (stage compare).
+Four published methods, written for the same ships and the same dynamics as the agent (stage compare).
 
     zvo     Zhang, Zhao, Wang, Wang (2025). Velocity-obstacle primitives with a time-interactive ship domain.
             Applied Ocean Research 163, 104753.
     ism     Krasowski, Schaerdinger, Arcak, Althoff (2025). Intelligent Sailing Model. arXiv 2501.04988.
     hbpvo   Yuan, Mou, Li, Chen, Chen, Rong, Yang (2026). A data-mechanism fusion method for ships collision avoidance based on
             Probabilistic Velocity Obstacles (HB-PVO). Ocean Engineering 361, 126140.
+    sbmpc   Johansen, Perez, Cristofaro (2016). Ship collision avoidance and COLREGS compliance using simulation-based control behavior
+            selection with predictive hazard assessment. IEEE Trans. Intelligent Transportation Systems 17(12), 3407-3422.
 
-zvo and ism follow the same route: the straight plan line through the ship's own start position on the planned course; route_course()
+zvo, ism and sbmpc follow the same route: the straight plan line through the ship's own start position on the planned course; route_course()
 steers back to it with line-of-sight guidance. hbpvo resumes the planned course and speed, as its cost does (it has no term for
 the distance to the route). A relative bearing is measured clockwise from the own heading, in (-pi, pi]: positive = starboard.
 Each method returns the course and speed it orders at this decision instant. Its settings are in configs/baselines.json; what
@@ -295,7 +297,7 @@ class ISM:
         p, vm, vl = np.asarray(t.p0, float), np.asarray(t.v, float), o.v
         Lm = t.L or self.min_L
         tc, dc = cpa(p, vm - vl)
-        cp = dc < c["r_factor"] * Lm and 0 < tc <= c["t_horizon_s"]
+        cp = dc < (c["r_fixed_nm"] * NM if c.get("r_fixed_nm") else c["r_factor"] * Lm) and 0 < tc <= c["t_horizon_s"]
         psi_m, Um = float(np.arctan2(vm[0], vm[1])), float(np.hypot(*vm))
         beta = rel_bearing(o.psi, p)                       # bearing of m from own ship
         back = rel_bearing(psi_m, -p)                      # bearing of own ship from m
@@ -634,3 +636,142 @@ class HBPVO:
         if self.log is not None:
             self.log.append((ctx.t, w, max(tcr), float(prob(np.array([cmd[0]]), np.array([cmd[1]]))[0]), state))
         return dict(cmd=cmd)
+
+
+class SBMPC:
+    """Johansen, Perez, Cristofaro 2016, simulation-based MPC.
+
+    What the method does
+        1 Control behaviours (Sec. III-B): course offsets -90 ... 90 deg in steps of 15 deg, times propulsion commands. Every pair is kept
+          for the whole horizon. The offset is added to the line-of-sight course to the route: psi_c = psi_LOS + chi (Sec. III-C), so the
+          offset 0 brings the ship back to the route without further planning.
+        2 The own ship is simulated under every behaviour; the other ships go straight on (Eq. 1-2).
+        3 Hazard of behaviour k (Sec. III-E):
+              H_k = max_i max_t [ C_i(t) R_i(t) + kappa mu_i(t) ] + f(P, chi)
+              R_i = |t - t0|^-p (d_safe / d_i(t))^q  if d_i(t) <= d_safe, else 0          collision risk
+              C_i = K_coll |v_0(t) - v_i(t)|^2                                           collision cost
+              mu_i = RULE14 or RULE15                                                      violation of the COLREGs
+              f   = k_P (1 - P) + k_chi chi^2 + k_dP |P - P_last| + k_dchi (chi - chi_last)^2   (chi in rad)
+          RULE14 = CLOSE and STARBOARD and HEAD-ON;  RULE15 = CLOSE and STARBOARD and CROSSED and not OVERTAKEN, with (Eq. 5-8)
+              CLOSE      d_i <= d_close
+              STARBOARD  the other ship bears to starboard of the own heading
+              HEAD-ON    v_0 . v_i < -cos(22.5) |v_0||v_i|,  v_0 . L_i > cos(phi_ahead) |v_0|,  |v_i| not close to 0
+              CROSSED    v_0 . v_i <  cos(68.5) |v_0||v_i|
+              OVERTAKEN  v_0 . v_i >  cos(68.5) |v_0||v_i|  and the other ship is faster
+        4 The behaviour of least hazard is ordered (Eq. 9); the choice is repeated every 5 s.
+
+    Where the values come from (configs/baselines.json -> sbmpc)
+        paper        offsets, repetition every 5 s, p = 1, q = 4, the angles 22.5 and 68.5 deg. It gives no other value.
+        public code  asv_ctrl_sb_mpc (T. Stenersen, github.com/ingerbha/ros_asv_system), written for a small craft: phi_ahead 15 deg, kappa 2,
+                     k_P 4, k_chi 1.3, k_dP 3.5, k_dchi 0.9 to starboard and 1.2 to port, d_close / d_safe = 200 m / 40 m = 5.
+        set here     for ships of 100 m and more: d_safe = the safe distance of the pair of configs/baselines.json (between the reference
+                     points; the paper: between the hulls); the horizon t_horizon_min (public code: 300 s; the paper: significantly longer
+                     than a substantial change of course takes; experiments/tune_planners.py tries four values); k_coll 10: the risk falls with the
+                     time to the event, and times are longer here. With it a pair that reaches d_safe after 10 min, closing at 12 m/s,
+                     costs 2.4, more than an offset of 45 deg (1.4 with its change term) and about as much as one violation of a rule.
+
+    Differences from the paper
+        own ship     the shared response of the study instead of a 3-degree-of-freedom model; propulsion 1, 0.5 and 0 (nominal, slow, stop).
+                     Full reverse is left out: the shared response has no astern speed.
+        orders       the prediction starts with the order in force and lets the new one take effect after the order delay. Orders that are
+                     already waiting in the delay do not enter, as for the other planners (paper of this study, Table 17).
+        left out     the grounding term g (open water), the additional scenarios of Sec. IV (disturbed predictions, wind and current).
+    """
+    name = "sbmpc"
+
+    def __init__(self, c):
+        self.c, self.dec_s = c, float(c["dec_s"])
+        chi, pr = np.meshgrid(np.radians(np.asarray(c["offsets_deg"], float)), np.asarray(c["propulsion"], float), indexing="ij")
+        self.chi, self.pr = chi.ravel(), pr.ravel()                # the control behaviours; chi > 0: to starboard
+        self.last = (0.0, 1.0)                                    # offset (rad) and propulsion ordered last
+        self.log = None                                           # set to a list: every decision adds (t, chi in deg, P, hazard without f, f)
+
+    def predict(self, ctx):
+        """The own ship under every behaviour (K of them), at every sample (S) of the horizon: positions relative to the present one (K, S, 2),
+        velocities (K, S, 2), headings (K, S; not wrapped) and times (S). Same integration as baselines.step_ship."""
+        o, P, c = ctx.own, ctx.P, self.c
+        dt, n = P.dt, int(round(c["t_horizon_min"] * 60 / P.dt))
+        wait, every = min(int(round(P.delay / dt)), n), max(1, int(round(c["sample_s"] / dt)))
+        plan, K, full = o.plan_psi, len(self.chi), 2 * np.pi
+        cp, sp, per_look = np.cos(plan), np.sin(plan), 1 / max(c["route_lookahead_s"] * o.plan_U, 1.0)
+        x0, y0 = plan_pos(o)
+        # speed: it does not depend on the course, so its whole history is known at once; with it the response to a course order at every step
+        keep, U = np.exp(-dt / (P.tau * P.L)), np.empty((n + 1, K))
+        U[:wait + 1] = ctx.init.UA + (o.U - ctx.init.UA) * keep ** np.arange(wait + 1)[:, None]
+        U[wait:] = self.pr * o.plan_U + (U[wait] - self.pr * o.plan_U) * keep ** np.arange(n - wait + 1)[:, None]
+        Uu, go = np.maximum(U[:n], 0.3), dt * U[:n]
+        share, most = 1 - np.exp(-np.minimum(Uu * (dt / (P.Tn * P.L)), dt)), Uu * (dt / (P.kR * P.L))      # share of the course error taken in one step; largest turn of one step
+        least = -most
+        # course: psi and the distance from the route (off, to starboard) feed back on each other through the line of sight. psi from the plan course
+        psi, off, order, w = np.empty((n + 1, K)), np.empty((n + 1, K)), np.empty((n, K)), np.empty(K)
+        psi[0], off[0], old = wrap(o.psi - plan), x0 * cp - y0 * sp, float(wrap(ctx.init.psiA - plan))
+        for s in range(n):
+            np.multiply(off[s], per_look, out=w)
+            np.arctan(w, out=w)
+            np.subtract(self.chi, w, out=order[s])                 # psi_LOS + chi (route_course)
+            e = (order[s - wait] if s >= wait else old) - psi[s]
+            e -= full * np.rint(e / full)
+            e *= share[s]
+            np.minimum(e, most[s], out=e)
+            np.maximum(e, least[s], out=e)
+            np.add(psi[s], e, out=psi[s + 1])
+            np.sin(psi[s], out=w)
+            np.multiply(w, go[s], out=w)
+            np.add(off[s], w, out=off[s + 1])
+        along = np.concatenate([np.zeros((1, K)), np.cumsum(go * np.cos(psi[:n]), axis=0)])
+        i = np.arange(every, n + 1, every)
+        a, b, h, v = (off[i] - off[0]).T, along[i].T, psi[i].T + plan, U[i].T
+        return np.stack([a * cp + b * sp, b * cp - a * sp], axis=2), np.stack([v * np.sin(h), v * np.cos(h)], axis=2), h, i * dt
+
+    def violation(self, r, d, v0, psi, vi, d_close):
+        """RULE14 or RULE15 for one other ship. r (..., 2) = its position from the own ship, d = its distance, v0, psi = velocity and heading of the
+        own ship; vi = its velocity (constant); d_close in m."""
+        c = self.c
+        cos = lambda deg: np.cos(np.radians(deg))
+        dot, n0, ni = v0 @ vi, np.hypot(v0[..., 0], v0[..., 1]), float(np.hypot(*vi))
+        close = d <= d_close
+        starboard = r[..., 0] * np.cos(psi) - r[..., 1] * np.sin(psi) > 0
+        ahead = (r * v0).sum(axis=-1) > cos(c["phi_ahead_deg"]) * n0 * d
+        head_on = (ni > c["v_min"]) & (dot < -cos(c["phi_headon_deg"]) * n0 * ni) & ahead
+        crossed = dot < cos(c["phi_cross_deg"]) * n0 * ni
+        overtaken = (dot > cos(c["phi_cross_deg"]) * n0 * ni) & (ni > n0)
+        return close & starboard & (head_on | (crossed & ~overtaken))
+
+    def effort(self):
+        """f(P, chi) of every behaviour: distance from the nominal behaviour and from the one ordered last."""
+        c, dchi = self.c, self.chi - self.last[0]
+        return (c["k_p"] * (1 - self.pr) + np.where(self.chi >= 0, c["k_chi_starboard"], c["k_chi_port"]) * self.chi ** 2 + c["k_dp"] * np.abs(self.pr - self.last[1])
+                + np.where(dchi >= 0, c["k_dchi_starboard"], c["k_dchi_port"]) * dchi ** 2)
+
+    def decide(self, ctx):
+        c, o, tg = self.c, ctx.own, ctx.sc.tg
+        los = route_course(o, c["route_lookahead_s"] * o.plan_U)
+        if not tg:                                               # nobody in the scene: the nominal behaviour
+            self.last = (0.0, 1.0)
+            return dict(cmd=(los, o.plan_U))
+        hazard, T, track = np.zeros(len(self.chi)), c["t_horizon_min"] * 60, None
+        fast = max(float(o.U), float(o.plan_U))                   # the own ship is never faster than this
+        for q in tg:                                              # a ship that stays farther than d_close adds nothing: it is passed over before the costly steps (the result is the same)
+            p, vi, d_close = np.asarray(q.p0, float), np.asarray(q.v, float), max(c["close_factor"], 1.0) * q.d
+            ww = float(vi @ vi)
+            tc = min(max(-float(p @ vi) / ww, 0.0), T) if ww > 0 else 0.0
+            if np.hypot(*(p + vi * tc)) - fast * T > d_close:      # not even if the own ship went straight to it for the whole horizon
+                continue
+            if track is None:
+                track = self.predict(ctx)
+            X, V, H, t = track
+            r = p + vi * t[:, None] - X                            # (K, S, 2)
+            d = np.maximum(np.hypot(r[..., 0], r[..., 1]), 1.0)
+            low = d.min()
+            if low > d_close:
+                continue
+            cost = c["kappa"] * self.violation(r, d, V, H, vi, c["close_factor"] * q.d)
+            if low <= q.d:
+                cost = cost + c["k_coll"] * ((V - vi) ** 2).sum(axis=-1) * np.where(d <= q.d, t ** -c["p"] * (q.d / d) ** c["q"], 0.0)
+            hazard = np.maximum(hazard, cost.max(axis=1))
+        f = self.effort()
+        i = int(np.argmin(hazard + f))
+        self.last = (float(self.chi[i]), float(self.pr[i]))
+        if self.log is not None:
+            self.log.append((ctx.t, float(np.degrees(self.chi[i])), float(self.pr[i]), float(hazard[i]), float(f[i])))
+        return dict(cmd=(float(wrap(los + self.chi[i])), float(self.pr[i] * o.plan_U)))

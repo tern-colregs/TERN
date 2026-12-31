@@ -19,7 +19,7 @@ import json
 
 import pandas as pd
 
-from tern.config import CHOICES, KINDS, N_DRAWS, VERSIONS
+from tern.config import CHOICES, CLOSED, KINDS, N_DRAWS, VERSIONS
 from tern import agent
 from tern import metrics
 from tern import closed_loop as worlds
@@ -32,7 +32,7 @@ def choices(k):
 
 
 def same(note, k):
-    """Were the runs noted as 'note' made by version k as it is defined now? A note written before 0.9.13 holds further keys (plane,
+    """Were the runs noted as 'note' made by version k as it is defined now? A note written by an earlier version of the code holds further keys (plane,
     speed, tables, late, check); they are parts of the design that every version shares now. It names the return only where the
     return is not table B."""
     return note is not None and all(note.get(c, CHOICES[c][0]) == v for c, v in choices(k).items())
@@ -112,7 +112,7 @@ def multi_versions(kinds, name, name_pairs, workers, keep=False):
         write(old_p, name_pairs)
         return log.info("   no version is missing: nothing to run")
     E, _ = agent.test_set()
-    E = E[E["group"].isin(["A", "Nin"])]
+    E = E[E["group"].isin(CLOSED)]
     log.info(f"   test set, encounters that enter the band: {E['group'].value_counts().to_dict()}; versions {kinds}; {N_DRAWS} draws each")
     rows, pairs = [], []
     for _, r, p, _ in parallel(worlds.day_runs, [(d, g.to_dict("records"), N_DRAWS, list(kinds)) for d, g in E.groupby("date")], workers, "multi"):

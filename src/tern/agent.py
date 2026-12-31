@@ -19,14 +19,19 @@ Then it decides, in a fixed order; the first test that holds decides the step (d
            inside the band.
     BACK   while away from the plan: table B gives the probability of requesting the return, by the DCPA of the plan and
            whether the ship has passed (Policy.back).
-That is the agent of the paper (version 'agent'). A version is four choices (configs/method.json, "versions"); Policy(M, kind) reads them:
+That is the agent of the paper (version 'agent'). A version is a set of choices (configs/method.json, "versions"); Policy(M, kind) reads them:
     when   table  table H                    now  probability 1: it acts at the first step at which its command lies inside the band
            net    the network gives the probability
+           const  one probability inside the band        dcpa   the probability by DCPA alone
+           cum    acts when the accumulated probability of table H inside the band reaches CUM_LEVEL (no draw)
     take   plane  the selection above        net  the network gives the side and the size; the plane check reads its command (check)
     open   crews  the distance D             band the edge of the band (0.3 n mile) in place of D
                                              all  one distance for every type of encounter: the median of all types (reach['all'])
     back   table  table B                    now  probability 1: the return is requested at every step off the plan
-The configuration defines five versions:
+           passed the return is requested once the closest ship under the plan has passed
+    rules  on     compliant commands first   off  the directional condition is left out of the selection
+    guard  the DCPA limit of the emergency check (n mile); scale: factor on the probability of acting; seed: training of the network
+Some of the versions of the configuration:
     agent        the agent of the paper (TERN)
     agent_like   the same with the edge of the band in place of the distance D
     act_now      the same with probability 1 in place of table H
@@ -47,9 +52,11 @@ from sklearn.linear_model import LogisticRegression        # noqa: E402
 
 from tern import config                                             # noqa: E402
 from tern.config import (BAND, DB, DELTA, DT, FIT_END, GIVE, GUARD_D, GUARD_T, K_RATE, KN, LEVEL, NM, OUT, PS, RB, ROOT, SHRINK, STEP,       # noqa: E402
-                            T_HEAD, T_SPEED, TB, TURN_MIN, DU_MIN, GAIN_MIN, US, VERSIONS)
+                            T_HEAD, T_SPEED, TB, TURN_MIN, DU_MIN, GAIN_MIN, US, VERSIONS, ABLATION, KINDS, CUM_LEVEL, EXTEND, NET_SEEDS, PLANT,
+                            TEST_BAND, TEST_GAIN, TEST_KIND, TEST_N)
 from tern import network as net                                        # noqa: E402
 from tern.core import plane as ap                                # noqa: E402
+from tern.core import Relations                             # noqa: E402
 from tern.util import log                                   # noqa: E402
 
 
@@ -79,7 +86,7 @@ def back_steps(S, C):
     command is an opening turn made in the band. back = at this step the crew brings the course nearer to the plan by more than 1 deg;
     mp = DCPA of the plan (n mile; no ship: 9); passed = the ship that comes nearest under the plan is no longer approaching."""
     first = C.sort_values(["date", "enc", "i"]).groupby(["date", "enc"]).first().reset_index()
-    first = first[(first["turn"].abs() >= 5) & (first["m_old"] < BAND) & (first["gain_j"] > 0.02)][["date", "enc"]]
+    first = first[(first["turn"].abs() >= 5) & (first["m_old"] < BAND) & (first["gain_j"] > GAIN_MIN)][["date", "enc"]]
     R = S[S["dev"]].merge(first, on=["date", "enc"])
     R["back"] = ((R["acted"] == 1) & (R["dpsi"].abs() < R["dp0"].abs() - 1)).astype(int)
     R["mp"], R["passed"] = (R["m_plan"] / NM).fillna(9), (R["tau_plan"].fillna(0) <= 0).astype(int)
@@ -103,6 +110,10 @@ def fit(workers=1):
     M["when_type"] = {k: float(v) for k, v in ((g["sum"] + SHRINK * prior) / (g["size"] + SHRINK)).items()}
     M["when_type_n"] = {k: int(v) for k, v in g["size"].items()}
     M["when_bg"], M["when_base"] = bg, base
+    # simpler models of the moment, for the comparisons: one probability for every step inside the band; the probability by DCPA alone
+    M["when_const"] = float(S.loc[(S["mn"] < BAND) & (S["tau"] > 0), "resolve"].mean())
+    g = G.groupby("d")["y"].agg(["sum", "size"])
+    M["when_dcpa"] = {int(k): float(v) for k, v in ((g["sum"] + SHRINK * base) / (g["size"] + SHRINK)).items()}
     # BACK (table B): excursions that started with an opening turn inside the band
     R = back_steps(S, C)
     g = pd.DataFrame(dict(d=np.digitize(R["mp"], RB) - 1, p=R["passed"], y=R["back"])).groupby(["d", "p"])["y"].agg(["sum", "size"])
@@ -117,13 +128,16 @@ def fit(workers=1):
     M["side"] = dict(coef=lg.coef_[0].tolist(), const=float(lg.intercept_[0]))
     M["steps"] = np.sort(Tn["aturn"].to_numpy(float))
     M["act_time"] = dict(q25=float(Tn["tau"].quantile(.25)), q50=float(Tn["tau"].median()), n=int(len(Tn)))                # TCPA at the crews' opening turns (min; turns.parquet holds minutes)
-    out = Tn[Tn["m_new"] >= BAND]                                           # opening turns that end outside the band: the distance they reach
+    out = Tn[(Tn["m_new"] >= BAND) & np.isfinite(Tn["m_new"])]              # opening turns that end outside the band: the distance they reach (inf: no ship approaches any more, there is no distance to read)
     M["reach"] = dict(med={q: float(g["m_new"].median()) for q, g in out.groupby("role")}, n={q: int(len(g)) for q, g in out.groupby("role")},
                       all=float(out["m_new"].median()))
     B = S[(S["mn"] < BAND) & (S["tm"] > 0) & (S["tm"] <= 30)]
     M["when_role"] = {r: [float(v), int(n)] for r, (v, n) in B[B["role"] != ""].groupby("role")["resolve"].agg(["mean", "size"]).iterrows()}
-    if any("net" in (v["when"], v["take"]) for v in VERSIONS.values()):      # the black box: a network on the scene itself
-        M["net"] = net.fit(S, Tn, workers)
+    if any("net" in (VERSIONS[k]["when"], VERSIONS[k]["take"]) for k in {*KINDS, *ABLATION}):      # the black box: a network on the scene itself
+        used = {VERSIONS[k]["seed"] for k in {*KINDS, *ABLATION} if "net" in (VERSIONS[k]["when"], VERSIONS[k]["take"])}
+        M["nets"] = net.fit(S, Tn, workers, [s for s in NET_SEEDS if s in used])
+        if 0 in M["nets"]:
+            M["net"] = M["nets"][0]
     pickle.dump(M, open(OUT / "models.pkl", "wb"))
     log.info(f"WHEN: {int(S['resolve'].sum())} opening turns in {len(S)} steps; background {bg * 100:.2f} per 100 steps")
     log.info("WHEN inside the band, opening turns per 100 steps by role: " + ", ".join(f"{r} {v * 100:.2f} (n={n})" for r, (v, n) in M["when_role"].items()))
@@ -140,14 +154,18 @@ def fit(workers=1):
 # ------------------------------------------------------------------ the policy of one version
 class Policy:
     def __init__(self, M, kind):
-        """kind = name of a version of configs/method.json; its four choices set what the policy does."""
+        """kind = name of a version of configs/method.json; its choices set what the policy does."""
         v = VERSIONS[kind]
         self.M, self.kind = M, kind
         self.when_by = v["when"]                            # table: table H gives the probability of acting; now: probability 1; net: the network gives it
         self.take = v["take"]                               # plane: the command is selected on the action plane; net: the network gives the side and the size
         self.open = v.get("open", "crews")                  # crews: the selection opens the distance to D, the distance the crews reach; band: to the edge of the band; all: to the median over all types
         self.back_by = v.get("back", "table")               # table: table B gives the probability of requesting the return; now: probability 1
-        self.net = M.get("net") if "net" in (self.when_by, self.take) else None
+        self.rules = v.get("rules", "on") == "on"           # on: compliant commands come first in the selection; off: the directional condition is left out
+        self.guard = GUARD_D if v.get("guard", "set") == "set" else float(v["guard"])      # DCPA limit of the emergency check (n mile)
+        self.scale = float(v.get("scale", 1))               # factor on the probability of acting
+        seed = v.get("seed", 0)                             # which training of the network
+        self.net = (M.get("net") if seed == 0 else M["nets"][seed]) if "net" in (self.when_by, self.take) else None
 
     def when(self, s):
         """Probability of acting at this step."""
@@ -155,32 +173,45 @@ class Policy:
             return 1.0                                      # force lies inside the band (the draw is still made, so the random numbers stay those of the agent)
         if self.when_by == "net":
             return net.p_when(self.net, s.get("scene"))
+        if self.when_by == "const":
+            return min(self.scale * max(self.M["when_const"] - self.M["when_bg"], 0.0), 1.0)
+        if self.when_by == "dcpa":
+            return min(self.scale * max(self.M["when_dcpa"].get(int(np.digitize(s["mn"], DB) - 1), self.M["when_base"]) - self.M["when_bg"], 0.0), 1.0)
         M = self.M                                          # table H: the table of the type of encounter (type unknown: the table of all types), its background taken off
         d, t = int(np.digitize(s["mn"], DB) - 1), int(np.digitize(s["tm"], TB) - 1)
         pool = M["when_pool"].get((d, t), M["when_base"])
-        return max((M["when_type"].get((d, t, s["role"]), pool) if s["role"] in GIVE else pool) - M["when_bg"], 0.0)
+        return min(self.scale * max((M["when_type"].get((d, t, s["role"]), pool) if s["role"] in GIVE else pool) - M["when_bg"], 0.0), 1.0)
 
     def back(self, s):
         """Probability of requesting the return to the plan at this step (the command in force is off the plan)."""
         if self.back_by == "now":                           # probability 1 in place of table B: the return is requested at every step off the plan,
             return 1.0                                      # so the ship returns as soon as the return check allows it
+        if self.back_by == "passed":
+            return float(s["passed"])
         return self.M["back"].get((int(np.digitize(s["mp"], RB) - 1), int(s["passed"])), self.M["back_base"])
 
 
 # ------------------------------------------------------------------ what the agent reads from the plane
-def origin_state(tg, sim, ov):
-    """DCPA field at the origin (command 0 of sim) and at the plan (command 1); role of the own ship towards the limiting ship."""
+def relations(D=None, ego=None, k0=None):
+    """What one ship remembers during one run: the overtaking relations she is in (core.Relations), at the start read from the recorded
+    tracks before it (plane.relations). One for every ship and run."""
+    return ap.relations(D, ego, k0)
+
+
+def origin_state(tg, sim, ov, rel=None):
+    """DCPA field at the origin (command 0 of sim) and at the plan (command 1); type of encounter towards the limiting ship.
+    rel = the relations of this ship and run (relations()), brought up to date here, once per step; None: the present geometry alone.
+    mp and passed, the inputs of table B, keep every ship: 'passed' says that the closest one under the plan is moving away."""
     s = dict(n_ships=len(tg), mn=9.0, tm=40.0, n05=0, j=-1, rng=np.inf, mp=9.0, passed=1, role="", tk=-1.0)
     if not tg:
         return s
     dm, tm = sim["dmin"][:, 0], sim["tmin"][:, 0]
     s["rng"] = float(min(np.hypot(*x[2]) for x in tg))
+    types = (rel or Relations(0, 0)).update(ov, tg, tm)
     app = np.flatnonzero(tm > 0)
     if len(app):
         j = int(app[np.argmin(dm[app])])
-        s.update(mn=float(dm[j] / NM), tm=float(tm[j] / 60), n05=int((dm[app] < 0.5 * NM).sum()), j=j, mmsi=int(tg[j][0]),
-                 role=ap.colregs_role(ap.Ship("own", np.zeros(2), float(np.arctan2(ov[0], ov[1])), float(np.hypot(*ov))),
-                                      ap.Ship("j", tg[j][2], float(np.arctan2(tg[j][3][0], tg[j][3][1])), float(np.hypot(*tg[j][3])))),
+        s.update(mn=float(dm[j] / NM), tm=float(tm[j] / 60), n05=int((dm[app] < 0.5 * NM).sum()), j=j, mmsi=int(tg[j][0]), role=types[j],
                  tk=float(np.hypot(*tg[j][3]) / KN))
     jp = int(np.argmin(sim["dmin"][:, 1]))
     s.update(mp=float(sim["dmin"][jp, 1] / NM), passed=int(sim["tmin"][jp, 1] <= 0))
@@ -204,28 +235,46 @@ def world_point(D, ego, k, L, psi, U, cmd, own):
     return float(real["dmin"][j, 0] / NM), float(real["tmin"][j, 0] / 60)
 
 
-def side_feats(tg, sim, j, ov):
+def side_feats(tg, sim, j, ov, role):
     """What the course row centred on the command in force says about the two sides, noted with every command of a run: the type of
-    encounter towards ship j; the smallest turn to starboard and to port that opens the DCPA field to LEVEL n mile (S, P; nan: none
+    encounter towards ship j (role, read by origin_state); the smallest turn to starboard and to port that opens the DCPA field to LEVEL n mile (S, P; nan: none
     within 60 deg); and for each of these two turns: is it compliant towards ship j, does it keep the passing side."""
     n = len(DELTA)
-    m_row = sim["dmin"][:, :n].min(axis=0)
-    role, ahead = ap.role_ahead(ov, tg[j][2], tg[j][3], sim, j, n)
+    m_row = ap.field(sim)[:, :n].min(axis=0)
+    _, ahead = ap.role_ahead(ov, tg[j][2], tg[j][3], sim, j, n)
     f = dict(role=role, S=ap.theta(m_row, LEVEL, 1), P=ap.theta(m_row, LEVEL, -1))
     f["okS"], f["keepS"] = ap.cand(m_row, sim["lab"][j, :n], sim["dmin"][j, :n], ahead, role, LEVEL, 1)
     f["okP"], f["keepP"] = ap.cand(m_row, sim["lab"][j, :n], sim["dmin"][j, :n], ahead, role, LEVEL, -1)
     return f
 
 
-def advance(x, y, psi, U, psi_c, U_c, L, sec=STEP * DT, dt=5.0):
-    """Own-ship response to a course and speed order: first-order heading with a rate limit, first-order speed."""
+def advance(x, y, psi, U, psi_c, U_c, L, sec=STEP * DT, dt=5.0, lag=1.0, rate=1.0, drift=(0.0, 0.0)):
+    """Own-ship response to a course and speed order: first-order heading with a rate limit, first-order speed. lag, rate: factors on the
+    time constants and on the largest rate of turn; drift: velocity of a current (m/s, east and north)."""
     for _ in range(int(sec / dt)):
         Uu = max(U, 0.3)
         e = (psi_c - psi + np.pi) % (2 * np.pi) - np.pi
-        st = np.sign(e) * min(abs(e) * (1 - np.exp(-dt / max(T_HEAD * L / Uu, 1.0))), Uu / (K_RATE * L) * dt)
-        x, y = x + dt * U * np.sin(psi), y + dt * U * np.cos(psi)
-        psi, U = psi + st, U + (U_c - U) * (1 - np.exp(-dt / (T_SPEED * L)))
+        st = np.sign(e) * min(abs(e) * (1 - np.exp(-dt / max(T_HEAD * L / Uu * lag, 1.0))), Uu / (K_RATE * L) * dt * rate)
+        x, y = x + dt * U * np.sin(psi) + dt * drift[0], y + dt * U * np.cos(psi) + dt * drift[1]
+        psi, U = psi + st, U + (U_c - U) * (1 - np.exp(-dt / (T_SPEED * L * lag)))
     return x, y, psi, U
+
+
+DRIFT = (PLANT["current_ms"] * float(np.sin(np.radians(PLANT["current_deg"]))), PLANT["current_ms"] * float(np.cos(np.radians(PLANT["current_deg"]))))
+LATE = int(round(PLANT["delay_s"] / (STEP * DT))) - 1          # decision steps an order waits longer than the agent expects
+
+
+class Plant:
+    """The simulated response of one ship during one run (configs/method.json, plant). The agent predicts with 'response'; with the values of
+    the paper the two are the same. Call it once per decision step with the order that was in force when the step began."""
+
+    def __init__(self):
+        self.orders = []
+
+    def __call__(self, x, y, hd, sp, psi, cmd, U, L):
+        self.orders.append(cmd)
+        c = self.orders[-1 - LATE] if len(self.orders) > LATE else (0.0, 1.0)
+        return advance(x, y, hd, sp, psi + np.radians(c[0]), c[1] * U, L, lag=PLANT["lag"], rate=PLANT["rate"], drift=DRIFT)
 
 
 def plane(D, ego, k, L, psi, U, cmd, own=None, tg=None, real=False):
@@ -234,14 +283,15 @@ def plane(D, ego, k, L, psi, U, cmd, own=None, tg=None, real=False):
     res = ap.cpa(D, ego, k, L, psi, U, cmd, [(a, b) for a in PS for b in US], own=own, tg=tg, real=real)
     if res is None or res[1] is None:
         return np.full(len(PS) * len(US), 255, np.uint8)
-    return np.clip(res[1]["dmin"].min(axis=0) / NM * 255, 0, 255).astype(np.uint8)
+    return np.clip((res[1]["dmin"] if real else ap.field(res[1])).min(axis=0) / NM * 255, 0, 255).astype(np.uint8)
 
 
-def decide(pol, rng, cmd, look, ov, psi, typ):
-    """One decision of the agent at the present state. look(commands) -> (ships, DCPA / TCPA of the commands).
+def decide(pol, rng, cmd, look, ov, psi, typ, rel=None):
+    """One decision of the agent at the present state. look(commands) -> (ships, DCPA / TCPA of the commands). rel = the overtaking
+    relations of this ship (relations(), the same object at every step of a run); None: the type of encounter of the present geometry.
     Returns the new command, the state read at the origin, the two probabilities and the event (None: nothing done)."""
     tg, sim = look([cmd, (0.0, 1.0)])
-    s = origin_state(tg, sim, ov)
+    s = origin_state(tg, sim, ov, rel)
     dev = s["dev"] = abs(cmd[0]) >= TURN_MIN - 1e-9 or abs(cmd[1] - 1) >= DU_MIN - 1e-9      # the command in force is away from the plan
     if pol.net is not None:
         s["scene"] = net.scene(tg, ov, psi, cmd, typ)       # the network reads the ships themselves
@@ -254,12 +304,18 @@ def decide(pol, rng, cmd, look, ov, psi, typ):
     #   3 return request       the command is off the plan and the draw of table B came up -> the return check decides whether the plan is ordered
     #   4 otherwise            the command in force stays
     # s keeps what was read and drawn at this step: m0, in_band, urgent, r_H, r_B, and branch = the number of the test that held.
-    s["m0"] = float(sim["dmin"][:, 0].min() / NM) if tg else np.inf      # clearance of the command in force: closest distance to all ships (n mile)
+    s["m0"] = float(ap.field(sim)[:, 0].min() / NM) if tg else np.inf    # m_t of the command in force: smallest DCPA over the ships that still approach (n mile)
     s["in_band"] = bool(s["m0"] < BAND)
-    s["urgent"] = urgent = bool(s["j"] >= 0 and s["mn"] < GUARD_D and 0 < s["tm"] < GUARD_T)
+    s["urgent"] = urgent = bool(s["j"] >= 0 and s["mn"] < pol.guard and 0 < s["tm"] < GUARD_T)
     s["r_H"] = float(rng.random()) if s["j"] >= 0 else np.nan            # the draw of table H, made whenever a ship approaches
     s["r_B"], s["branch"] = np.nan, 4
     hit = bool(s["r_H"] < p_act)
+    if pol.when_by == "cum":                                # no draw decides: the probabilities of the steps inside the band are accumulated
+        if s["in_band"] and s["j"] >= 0:
+            rel.log_none += float(np.log1p(-min(p_act, 1 - 1e-9)))
+        hit = bool(s["in_band"] and 1 - np.exp(rel.log_none) >= CUM_LEVEL)
+        if hit:
+            rel.log_none = 0.0
 
     def back():                                             # the draw of table B, made when the step comes to the return request
         s["r_B"] = float(rng.random())
@@ -278,7 +334,7 @@ def decide(pol, rng, cmd, look, ov, psi, typ):
     if hit:                                                 # the network: 1 it gives the side and the size of the turn; the plane check below reads the command
         s["branch"] = 1
         tg2, sim2 = look([(cmd[0] + d, cmd[1]) for d in DELTA])
-        f = side_feats(tg2, sim2, s["j"], ov)
+        f = side_feats(tg2, sim2, s["j"], ov, s["role"])
         pS, size = net.how(pol.net, s["scene"])
         stbd = bool(pS >= 0.5)                              # the more likely side, not a draw
         new = (float(np.clip(cmd[0] + (size if stbd else -size), -90, 90)), cmd[1])
@@ -305,16 +361,19 @@ def select(pol, cmd, s, look, sim, ov, typ, tg, late=False):
     n, j = len(DELTA), s["j"]
     us = [float(u) for u in US if u <= cmd[1] - DU_MIN + 1e-9]
     tg2, sim2 = look([(cmd[0] + d, cmd[1]) for d in DELTA] + [(cmd[0], u) for u in us])
-    f = side_feats(tg2, sim2, j, ov)
+    f = side_feats(tg2, sim2, j, ov, s["role"])
     role = f["role"]
     dd, uu = np.r_[DELTA, np.zeros(len(us))], np.r_[np.full(n, cmd[1]), us]
-    m = np.where(np.abs(cmd[0] + dd) <= 90 + 1e-9, sim2["dmin"].min(axis=0), -1.0)       # a command beyond the edge of the plane (course offset over 90 deg) is not offered
+    fd = ap.field(sim2)                                     # a ship that moves away under a command does not count for it
+    m = np.where(np.abs(cmd[0] + dd) <= 90 + 1e-9, fd.min(axis=0), -1.0)       # a command beyond the edge of the plane (course offset over 90 deg) is not offered
     ok = ap.comply_cmd(role, sim2["lab"][j], dd)            # compliance of every command towards the limiting ship
     D = BAND if pol.open == "band" else pol.M["reach"]["all"] if pol.open == "all" else pol.M["reach"]["med"].get(role, pol.M["reach"]["all"])
-    groups = [(m[:n], ok[:n], ap.row_cost(TURN_MIN))] + ([(m[n:], ok[n:], cmd[1] - uu[n:])] if us else [])
-    g, i, how = ap.take(groups, D, BAND, float(sim["dmin"][:, 0].min()))
+    use = ok if pol.rules else np.ones(len(ok), bool)
+    groups = [(m[:n], use[:n], ap.row_cost(TURN_MIN))] + ([(m[n:], use[n:], cmd[1] - uu[n:])] if us else [])
+    g, i, how = ap.take(groups, D, BAND, float(ap.field(sim)[:, 0].min()))
     if g is None:
         return cmd, None                                    # the command in force is outside the band, or the plane offers nothing better
+    how = how if pol.rules else how.replace(", compliant", "")
     i += n * g
     d, u = float(dd[i]), float(uu[i])
     if abs(d) < 0.5 and g == 0:
@@ -325,7 +384,9 @@ def select(pol, cmd, s, look, sim, ov, typ, tg, late=False):
         ev["guard"] = "late"
     ev = read_step(ev, d, sim2, j)
     ev["ok"] = bool(ok[i])                                  # the command itself (a change of speed is not on the row)
-    jm = int(np.argmin(sim2["dmin"][:, i]))
+    can = ok & np.isfinite(np.r_[ap.row_cost(TURN_MIN), np.zeros(len(us))])      # the compliant commands that are offered: how far does the best of them open?
+    ev["best_ok"] = float(m[can].max() / NM) if can.any() else -1.0
+    jm = int(np.argmin(fd[:, i]))
     ev["t_cpa"] = float(sim2["tmin"][jm, i] / 60)           # when the command taken reaches its closest distance (min); the window ends at WIN
     return (float(np.clip(cmd[0] + d, -90, 90)), u), ev
 
@@ -334,7 +395,7 @@ def read_step(ev, d, sim2, j):
     """What the row of the plane says about the course change d (deg) of a step: is it compliant towards the limiting ship j
     (plane.comply_row, the reading every version and the crews are measured by), and the turn each side needs to leave the band."""
     n = len(DELTA)
-    z, m_row = n // 2, sim2["dmin"][:, :n].min(axis=0)
+    z, m_row = n // 2, ap.field(sim2)[:, :n].min(axis=0)
     ev.update(ok=bool(ap.comply_row(ev["role"], sim2["lab"][j, :n])[z + int(np.clip(round(d), -z, z))]), S_band=ap.theta(m_row, BAND, 1), P_band=ap.theta(m_row, BAND, -1))
     return ev
 
@@ -360,21 +421,22 @@ def check(new, ev, cmd, s, look, sim, ov, typ, tg):
     DCPA of a command = smallest closest distance over all ships (the field of the plane). A version that selects its command on the plane
     uses rule 2 only: its command is read on the plane already, and its emergency check makes the same selection (decide). The network
     uses all three: its command comes from outside the plane."""
-    m_old, why = float(sim["dmin"][:, 0].min()), None
+    fd = ap.field(sim)
+    m_old, why = float(fd[:, 0].min()), None
     if ev is not None and ev["type"] == "back":
-        m_plan = float(sim["dmin"][:, 1].min())
+        m_plan = float(fd[:, 1].min())
         return (cmd, None) if m_plan < BAND * NM and m_plan < m_old else (new, ev)
     if ev is not None:                                      # a step
-        m_new = float(look([new])[1]["dmin"][:, 0].min())
+        m_new = float(ap.field(look([new])[1])[:, 0].min())
         if m_new < BAND * NM and m_new < m_old:
             why = "step"
-    elif s["mn"] < GUARD_D and 0 < s["tm"] < GUARD_T:
+    elif s.get("urgent", s["mn"] < GUARD_D and 0 < s["tm"] < GUARD_T):
         why = "late"
     if why is None:
         return new, ev
     tg2, sim2 = look([(cmd[0] + d, cmd[1]) for d in DELTA])
-    f = side_feats(tg2, sim2, s["j"], ov)
-    m_row = np.where(np.abs(cmd[0] + DELTA) <= 90 + 1e-9, sim2["dmin"][:, :len(DELTA)].min(axis=0), -1.0)      # only commands of the plane
+    f = side_feats(tg2, sim2, s["j"], ov, s["role"])
+    m_row = np.where(np.abs(cmd[0] + DELTA) <= 90 + 1e-9, ap.field(sim2)[:, :len(DELTA)].min(axis=0), -1.0)      # only commands of the plane
     d = leave(m_row, m_old, ev["stbd"] if ev else True, keep=why == "step")
     if d is None or abs(d) < 0.5:
         return cmd, None                                    # the row offers nothing better: the command in force stays
@@ -387,7 +449,7 @@ def check(new, ev, cmd, s, look, sim, ov, typ, tg):
 
 def new_out():
     return dict(acted=0, k_first=-1, side_first=0, step_first=np.nan, pS_first=np.nan, role_first="", n_steps=0, max_dev=0.0, back=0, min_rng=np.inf,
-                tm_first=np.nan, mn_first=np.nan, evs=[], guard=0, turn_first=0, taken=[])
+                tm_first=np.nan, mn_first=np.nan, evs=[], guard=0, turn_first=0, taken=[], near_edge=0)
 
 
 def book(out, k, cmd, s, ev, pt=None):
@@ -410,6 +472,7 @@ def book(out, k, cmd, s, ev, pt=None):
             out["turn_first"] = sd                          # the first change of course (a step may change the speed alone)
         out["n_steps"] += 1
         out["guard"] += "guard" in ev                       # steps set by the plane check
+        out["near_edge"] += int(not ev.get("ok", True) and BAND - 0.05 <= ev.get("best_ok", -1.0) < BAND)      # not compliant, though a compliant command came within 0.05 n mile of the band edge
         mn, tm = (s["mn"], s["tm"]) if pt is None else pt
         out["evs"].append([int(k), round(cmd[0], 1), round(float(tm), 2), round(float(mn), 3), int(s["dev"]), round(cmd[1], 3)])   # step: new course offset, time and distance in the replayed world, follow-up, new speed ratio
         if "ok" in ev:                                      # how the command was taken: type of encounter, reading of the plane, compliant?, at the last moment?
@@ -448,6 +511,7 @@ def run(D, e, pol, rng, detail=False, clock=None):
     (x, y), v = o
     hd, sp = float(np.arctan2(v[0], v[1])), float(np.hypot(*v))
     cmd, out, steps = (0.0, 1.0), new_out(), []
+    rel, plant = relations(D, ego, k0), Plant()
     K, X, Y, rot = [], [], [], 0.0                              # the track and the summed turn of the commands (deg)
     for k in range(k0, k1 + 1, STEP):
         K.append(k), X.append(x), Y.append(y)
@@ -455,7 +519,7 @@ def run(D, e, pol, rng, detail=False, clock=None):
         ex = cmd                                                    # the order of this step takes effect 30 s later
         t0 = time.perf_counter()
         cmd, s, p_act, p_back, ev = decide(pol, rng, ex, lambda c: ap.cpa(D, ego, k, L, psi, U, ex, c, own=own), own[1], psi,
-                                           lambda m: str(D.typ.get(m) or "ship"))
+                                           lambda m: str(D.typ.get(m) or "ship"), rel)
         if clock is not None:
             clock.append(time.perf_counter() - t0)
         book(out, k, cmd, s, ev, world_point(D, ego, k, L, psi, U, ex, own) if ev is not None and ev["type"] == "step" else None)
@@ -464,7 +528,7 @@ def run(D, e, pol, rng, detail=False, clock=None):
             steps.append(dict(k=k, x=x, y=y, hd=hd, sp=sp, cmd=list(cmd), mn=s["mn"], tm=s["tm"], mp=s["mp"], passed=s["passed"],
                               p_act=p_act, p_back=p_back, ev=ev, n_ships=s["n_ships"], n05=s["n05"], role=s["role"],
                               plane=plane(D, ego, k, L, psi, U, ex, own=own) if detail is True else None))       # detail='light': without the planes
-        x, y, hd, sp = advance(x, y, hd, sp, psi + np.radians(ex[0]), ex[1] * U, L)
+        x, y, hd, sp = plant(x, y, hd, sp, psi, ex, U, L)
     out.update(rot=rot, **around(D, e, K, X, Y))
     return (out, steps) if detail else out
 
@@ -485,10 +549,10 @@ def crew_outcome(D, e, C):
     Kp, Xp, Yp, o = [], [], [], D.own(ego, k0)                 # the track if the plan is kept: the passing class the plan leads to
     if o is not None:
         (x, y), v = o
-        hd, sp, psi, U = float(np.arctan2(v[0], v[1])), float(np.hypot(*v)), np.radians(e["psi_plan"]), e["U_plan_kn"] * KN
+        hd, sp, psi, U, plant = float(np.arctan2(v[0], v[1])), float(np.hypot(*v)), np.radians(e["psi_plan"]), e["U_plan_kn"] * KN, Plant()
         for k in range(k0, k1 + 1, STEP):
             Kp.append(k), Xp.append(x), Yp.append(y)
-            x, y, hd, sp = advance(x, y, hd, sp, psi, U, float(e["L_own"]))
+            x, y, hd, sp = plant(x, y, hd, sp, psi, (0.0, 1.0), U, float(e["L_own"]))
     wind_plan = around(D, e, Kp, Xp, Yp)["wind"]
     # commands and turning effort as every method's are counted (baselines/runner.py, book(), stages/scene.py): inside the run window, a
     # set-point change that moves the course by TURN_MIN deg or the speed ratio by DU_MIN and moves further from the plan is a command;
@@ -517,10 +581,10 @@ def groups(W, C, S):
     Cw = C.merge(W, on=key)
     early = Cw.loc[Cw["k_d"] < Cw["k_start"], key].drop_duplicates().assign(early=1)
     first = Cw[(Cw["k_d"] >= Cw["k_start"]) & (Cw["k_d"] <= Cw["k_end"])].sort_values(key + ["i"]).groupby(key).first().reset_index()
-    A = first[(first["turn"].abs() >= 5) & (first["m_old"] < BAND) & (first["gain_j"] > 0.02)][key]
+    A = first[(first["turn"].abs() >= 5) & (first["m_old"] < TEST_BAND) & (first["gain_j"] > TEST_GAIN)][key]
     S = S.merge(W, on=key)
     S = S[(S["k"] >= S["k_start"]) & (S["k"] <= S["k_end"])].copy()
-    S["inb"] = (S["seg"] == 0) & (S["m"] < BAND * NM) & (S["tau"] > 0)
+    S["inb"] = (S["seg"] == 0) & (S["m"] < TEST_BAND * NM) & (S["tau"] > 0)
     g = S.groupby(key).agg(acts=("acted", "sum"), n_in=("inb", "sum")).reset_index()
     g = g.merge(first[key].assign(changed=1), on=key, how="left")                            # a change inside the window, read from the table of changes
     quiet = (g["acts"] == 0) & g["changed"].isna()                                           # (a change dated at k_start has no step of its own)
@@ -531,16 +595,30 @@ def groups(W, C, S):
 def test_set(n_none=config.N_NONE, seed=0):
     """The validation encounters of the tests, in the three groups of groups(): A, Nin and n_none encounters of Nout drawn at random.
     The records are analysed in a wider window than the run (from 5 min before the start to 20 min after the end): a change of command
-    made after the end of the run does not count here."""
-    days = config.days("val")
+    made after the end of the run does not count here. test_set.kind of configs/method.json takes other encounters for the additional tests:
+    'random' (group R: drawn from all validation encounters whose command was not changed before the run) and 'tune' (A and Nin of the fit
+    days). EXTEND: steps added to the end of every run once the encounters are drawn, not beyond the day."""
+    days = config.days("fit" if TEST_KIND == "tune" else "val")
     E = pd.concat([pd.read_parquet(ROOT / d / "encounters.parquet") for d in days])
     E["date"] = E["date"].astype(str)
     C = pd.read_parquet(OUT / "changes.parquet")           # only the encounters kept by stage 1 are in the tables merged below
     C = C[C["date"].isin(days)]
     S = pd.read_parquet(OUT / "steps.parquet", columns=["date", "enc", "k", "seg", "acted", "m", "tau"])
     A, Nin, Nout = groups(E[["date", "enc", "k_start", "k_end"]], C, S[S["date"].isin(days)])
-    G = [A.assign(group="A"), Nin.assign(group="Nin"), Nout.sample(n=min(n_none, len(Nout)), random_state=seed).assign(group="Nout")]
-    return E.merge(pd.concat(G), on=["date", "enc"]), C
+    G = pd.concat([A.assign(group="A"), Nin.assign(group="Nin"), Nout.sample(n=min(n_none, len(Nout)), random_state=seed).assign(group="Nout")])
+    if TEST_KIND == "random":
+        key = ["date", "enc"]
+        Q = S.loc[S["date"].isin(days), key].drop_duplicates()
+        early = C.merge(E[key + ["k_start"]], on=key).query("k_d < k_start")[key].drop_duplicates().assign(early=1)
+        Q = Q.merge(early, on=key, how="left").query("early != 1")[key].sort_values(key)
+        G = Q.sample(n=min(TEST_N, len(Q)), random_state=seed).assign(group="R")
+    elif TEST_KIND == "tune":
+        G = G[G["group"] != "Nout"].sort_values(["date", "enc"])
+        G = G.sample(n=min(TEST_N, len(G)), random_state=seed)
+    E = E.merge(G, on=["date", "enc"])
+    if EXTEND:
+        E["k_end"] = np.maximum(E["k_end"], np.minimum(E["k_end"] + EXTEND, int(24 * 3600 / DT) - 1))
+    return E, C
 
 
 def replay_day(args):
@@ -575,7 +653,7 @@ def case_one(args):
     res = {kind: [run(D, e, Policy(M, kind), np.random.default_rng([int(e["date"].replace("-", "")), int(e["enc"]), n]), detail=True)
                   for n in range(n_draws)] for kind in kinds}             # the same draws as in the replay test
     x0, y0 = D.own(ego, k0)[0]
-    ships, crew = {}, []
+    ships, crew, rel = {}, [], relations(D, ego, k0)
     for k in range(k0, k1 + 1, STEP):
         o = D.own(ego, k)
         if o is None:
@@ -584,7 +662,7 @@ def case_one(args):
         cc = c[c["k_d"] <= k]
         cmd = (float(cc["dpsi"].iloc[-1]), float(cc["u"].iloc[-1])) if len(cc) else (0.0, 1.0)
         tg, sim = ap.cpa(D, ego, k, L, psi, U, cmd, [cmd, (0.0, 1.0)])
-        s = origin_state(tg, sim, o[1])
+        s = origin_state(tg, sim, o[1], rel)
         crew.append(dict(k=k, x=round(float(o[0][0] - x0)), y=round(float(o[0][1] - y0)), cmd=[round(cmd[0], 1), round(cmd[1], 2)],
                          mn=round(s["mn"], 3), tm=round(s["tm"], 1), role=s["role"], plane=_b64(plane(D, ego, k, L, psi, U, cmd))))
         for m, src, p, v, _ in tg:

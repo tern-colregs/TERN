@@ -82,6 +82,10 @@ class Params:
 
 
 def simulate(sc: Scene, P: Params, init: Init, psi_cmd, U_cmd):
+    """The own ship under every command (N) against every other ship (M, straight on): closest distance dmin and its time tmin (M, N), the
+    relative position (rx, ry) and velocity (wx, wy) then, the passing side lab, and settle (N), the time at which the manoeuvre has ended.
+    The own track does not depend on the other ships: it is integrated first, for all commands together; the distances to all ships are
+    then read from it at once. A command that has settled goes on in closed form."""
     psi_cmd = np.asarray(psi_cmd, float)
     U_cmd = np.asarray(U_cmd, float)
     N, M, dt = len(psi_cmd), len(sc.tg), P.dt
@@ -93,75 +97,81 @@ def simulate(sc: Scene, P: Params, init: Init, psi_cmd, U_cmd):
     if not P.dyn:
         psi, U = psi_cmd.copy(), U_cmd.copy()
     settle = np.zeros(N)
-    done = np.zeros(N, bool)
-    dmin = np.full((M, N), np.inf)
-    tmin = np.zeros((M, N))
-    rx, ry, wx, wy = (np.zeros((M, N)) for _ in range(4))
-    P0 = np.array([t.p0 for t in sc.tg]).reshape(M, 2)
-    V = np.array([t.v for t in sc.tg]).reshape(M, 2)
+    P0 = np.array([t.p0 for t in sc.tg], float).reshape(M, 2)
+    V = np.array([t.v for t in sc.tg], float).reshape(M, 2)
     tolPsi, tolU = 3 * DEG, 0.05 * sc.U0
     Tu = P.tau * P.L
     newOrder = (np.abs(wrap(psi_cmd - init.psiA)) > tolPsi) | (np.abs(U_cmd - init.UA) > tolU)
+    # ---- the own track: one row per step; a command leaves the integration at its last step (last[i]; tail: it has settled, not cut off by the window)
+    alive, last, tail = np.arange(N), np.zeros(N, int), np.zeros(N, bool)
+    TT, XX, YY, VX, VY = [], [], [], [], []
+    ax_, ay_, vx_, vy_ = (np.zeros(N) for _ in range(4))
     s = 0
-    while not done.all():
+    while len(alive):
         t, rel = t0 + s * dt, s * dt
         delayed = P.dyn and rel < P.delay
-        idx = np.flatnonzero(~done)
-        xi, yi, pi, Ui = x[idx], y[idx], psi[idx], U[idx]
+        xi, yi, pi, Ui = x[alive], y[alive], psi[alive], U[alive]
         vx, vy = Ui * np.sin(pi), Ui * np.cos(pi)
-        for k in range(M):
-            ax = P0[k, 0] + V[k, 0] * t - xi
-            ay = P0[k, 1] + V[k, 1] * t - yi
-            d = np.hypot(ax, ay)
-            m = d < dmin[k, idx]
-            if m.any():
-                j = idx[m]
-                dmin[k, j], tmin[k, j] = d[m], t
-                rx[k, j], ry[k, j] = ax[m], ay[m]
-                wx[k, j], wy[k, j] = V[k, 0] - vx[m], V[k, 1] - vy[m]
-        if rel >= P.cpa_win:                              # end of the observation window: no tail
-            done[idx] = True
+        ax_[alive], ay_[alive], vx_[alive], vy_[alive] = xi, yi, vx, vy
+        TT.append(t), XX.append(ax_.copy()), YY.append(ay_.copy()), VX.append(vx_.copy()), VY.append(vy_.copy())
+        last[alive] = s
+        if rel >= P.cpa_win:                                  # end of the observation window: no tail
             break
-        ePsi = np.abs(wrap(psi_cmd[idx] - pi))
-        eU = np.abs(U_cmd[idx] - Ui)
         if P.dyn:
-            uns = (ePsi > tolPsi) | (eU > tolU) | (delayed & newOrder[idx])
-            settle[idx[uns]] = rel + dt
-        if not P.dyn:
-            fin = np.ones(len(idx), bool)
-        else:
+            ePsi = np.abs(wrap(psi_cmd[alive] - pi))
+            eU = np.abs(U_cmd[alive] - Ui)
+            uns = (ePsi > tolPsi) | (eU > tolU) | (delayed & newOrder[alive])
+            settle[alive[uns]] = rel + dt
             fin = ((not delayed) & (ePsi < 0.3 * DEG) & (eU < 0.01 * sc.U0)) | (rel >= tmax)
-        if fin.any():                                     # closed-form straight tail (within the observation window)
-            j = idx[fin]
-            tcap = P.cpa_win - rel
-            for k in range(M):
-                ax = P0[k, 0] + V[k, 0] * t - x[j]
-                ay = P0[k, 1] + V[k, 1] * t - y[j]
-                bx, by = V[k, 0] - vx[fin], V[k, 1] - vy[fin]
-                vv = bx * bx + by * by
-                tc = np.where(vv > 1e-12, -(ax * bx + ay * by) / np.maximum(vv, 1e-12), 0.0)
-                tc = np.minimum(tc, tcap)
-                ex, ey = ax + bx * tc, ay + by * tc
-                d = np.hypot(ex, ey)
-                m = (tc > 0) & (d < dmin[k, j])
-                jj = j[m]
-                dmin[k, jj], tmin[k, jj] = d[m], t + tc[m]
-                rx[k, jj], ry[k, jj], wx[k, jj], wy[k, jj] = ex[m], ey[m], bx[m], by[m]
-            done[j] = True
-        live = ~fin
-        if live.any():                                    # integrate one step
-            j = idx[live]
-            pc = np.full(len(j), init.psiA) if delayed else psi_cmd[j]
-            uc = np.full(len(j), init.UA) if delayed else U_cmd[j]
-            Uu = np.maximum(U[j], 0.3)
-            Tp = np.maximum(P.Tn * P.L / Uu, 1.0)
-            rmax = Uu / (P.kR * P.L)
-            e = wrap(pc - psi[j])
-            step = np.sign(e) * np.minimum(np.abs(e) * (1 - np.exp(-dt / Tp)), rmax * dt)
-            x[j] += dt * vx[live]
-            y[j] += dt * vy[live]
-            psi[j] = wrap(psi[j] + step)
-            U[j] = np.maximum(0.0, U[j] + (uc - U[j]) * (1 - np.exp(-dt / Tu)))
+        else:
+            fin = np.ones(len(alive), bool)
+        if fin.any():
+            tail[alive[fin]] = True
+            alive = alive[~fin]
+            if not len(alive):
+                break
+            live = ~fin
+            xi, yi, pi, Ui, vx, vy = xi[live], yi[live], pi[live], Ui[live], vx[live], vy[live]
+        pc = np.full(len(alive), init.psiA) if delayed else psi_cmd[alive]
+        uc = np.full(len(alive), init.UA) if delayed else U_cmd[alive]
+        Uu = np.maximum(Ui, 0.3)
+        Tp = np.maximum(P.Tn * P.L / Uu, 1.0)
+        rmax = Uu / (P.kR * P.L)
+        e = wrap(pc - pi)
+        step = np.sign(e) * np.minimum(np.abs(e) * (1 - np.exp(-dt / Tp)), rmax * dt)
+        x[alive] = xi + dt * vx
+        y[alive] = yi + dt * vy
+        psi[alive] = wrap(pi + step)
+        U[alive] = np.maximum(0.0, Ui + (uc - Ui) * (1 - np.exp(-dt / Tu)))
         s += 1
+    if not M:
+        z = np.zeros((0, N))
+        return dict(dmin=z, tmin=z, rx=z, ry=z, wx=z, wy=z, lab=z.astype(int), settle=settle, t0=t0)
+    # ---- closest distance along the integrated steps (the first of equal ones)
+    TT, XX, YY, VX, VY = np.array(TT), np.array(XX), np.array(YY), np.array(VX), np.array(VY)
+    AX = (P0[:, 0, None] + V[:, 0, None] * TT)[:, :, None] - XX          # ships x steps x commands
+    AY = (P0[:, 1, None] + V[:, 1, None] * TT)[:, :, None] - YY
+    d = np.hypot(AX, AY)
+    d[:, np.arange(len(TT))[:, None] > last] = np.inf
+    q = d.argmin(axis=1)                                      # ships x commands
+    m_, n_ = np.arange(M)[:, None], np.arange(N)
+    dmin, tmin = d[m_, q, n_], TT[q]
+    rx, ry = AX[m_, q, n_], AY[m_, q, n_]
+    wx, wy = V[:, 0, None] - VX[q, n_], V[:, 1, None] - VY[q, n_]
+    # ---- closed-form straight tail (within the observation window)
+    j = np.flatnonzero(tail)
+    if len(j):
+        tl = TT[last[j]]
+        ax, ay = AX[:, last[j], j], AY[:, last[j], j]
+        bx, by = V[:, 0, None] - VX[last[j], j], V[:, 1, None] - VY[last[j], j]
+        vv = bx * bx + by * by
+        tc = np.where(vv > 1e-12, -(ax * bx + ay * by) / np.maximum(vv, 1e-12), 0.0)
+        tc = np.minimum(tc, P.cpa_win - last[j] * dt)
+        ex, ey = ax + bx * tc, ay + by * tc
+        dt_ = np.hypot(ex, ey)
+        k, i = np.nonzero((tc > 0) & (dt_ < dmin[:, j]))
+        c = j[i]
+        dmin[k, c], tmin[k, c] = dt_[k, i], (tl + tc)[k, i]
+        rx[k, c], ry[k, c], wx[k, c], wy[k, c] = ex[k, i], ey[k, i], bx[k, i], by[k, i]
     lab = np.where(tmin <= t0 + 1e-9, 0, np.sign(rx * wy - ry * wx)).astype(int)
     return dict(dmin=dmin, tmin=tmin, rx=rx, ry=ry, wx=wx, wy=wy, lab=lab, settle=settle, t0=t0)

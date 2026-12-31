@@ -81,7 +81,8 @@ def test_a_version_is_four_choices():
     from tern.config import CHOICES, VERSIONS
     choice = lambda p: (p.when_by, p.take, p.open, p.back_by)
     agent_, like, act_now, return_now = (Policy({}, k) for k in ("agent", "agent_like", "act_now", "return_now"))
-    assert choice(agent_) == ("table", "plane", "crews", "table") == tuple(v[0] for v in CHOICES.values()) and agent_.net is None
+    assert choice(agent_) == ("table", "plane", "crews", "table") == tuple(v[0] for v in CHOICES.values())[:4] and agent_.net is None
+    assert agent_.rules and agent_.guard == agent.GUARD_D and agent_.scale == 1.0
     assert choice(like) == ("table", "plane", "band", "table") and choice(act_now) == ("now", "plane", "crews", "table") and choice(return_now) == ("table", "plane", "crews", "now")
     assert act_now.when({}) == 1.0 and return_now.back({}) == 1.0                # probability 1 in place of table H, and of table B
     net_ = Policy(dict(net=dict(when=None)), "net")

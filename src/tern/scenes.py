@@ -80,8 +80,8 @@ QUOTA, TWIN = 3, 2
 T30 = STEP * DT                                              # s between two decisions
 PSI, US = np.arange(-90.0, 91.0, 1.0), np.asarray(USET, float)      # the grid of the planes that are kept
 GRID = [(float(p), float(u)) for u in US for p in PSI]
-RUNS = [("agent", n) for n in range(5)] + [("net", n) for n in range(5)] + [("crew", 0), ("kvo", 0), ("zvo", 0), ("ism", 0), ("hbpvo", 0), ("keep", 0)]
-NAME = dict(agent="TERN", net="Network", crew="Crews (recorded)", kvo="COLREGs-VO", zvo="VO primitives", ism="Rule predicates", hbpvo="HB-PVO", keep="Plan kept")
+RUNS = [("agent", n) for n in range(5)] + [("net", n) for n in range(5)] + [("crew", 0), ("kvo", 0), ("sbmpc", 0), ("zvo", 0), ("ism", 0), ("hbpvo", 0), ("keep", 0)]
+NAME = dict(agent="TERN", net="Network", crew="Crews (recorded)", kvo="COLREGs-VO", zvo="VO primitives", ism="Rule predicates", hbpvo="HB-PVO", sbmpc="SB-MPC", keep="Plan kept")
 FAMILY = dict(HEADON="head-on", CROSS_GIVEWAY="give-way", CROSS_STANDON="stand-on", OVERTAKING="overtaking", OVERTAKEN="overtaking")
 KINDS = dict(multi="M", own="O", two="T")                    # kind of scene -> first letter of the case
 TYPE = dict(HEADON="head-on", CROSS_GIVEWAY="crossing, give-way", CROSS_STANDON="crossing, stand-on", OVERTAKING="overtaking",
@@ -125,7 +125,7 @@ def plane_at(look, ex, s, role):
     tg, sim = look(GRID)
     if sim is None:
         return None
-    f = (sim["dmin"].min(axis=0) / NM).reshape(len(US), len(PSI))
+    f = (ap.field(sim).min(axis=0) / NM).reshape(len(US), len(PSI))
     d = np.tile(PSI, len(US)) - ex[0]
     ok = ap.comply_cmd(role, sim["lab"][s["j"]], d) if s["j"] >= 0 else np.ones(len(GRID), bool)
     return f.astype(np.float32), np.asarray(ok, bool).reshape(len(US), len(PSI))
@@ -184,16 +184,16 @@ def run_multi(D, e, pol, seed, world="M", planes=True):
             look = lambda c, a=a, own=own, tg=tg, ex=ex: ap.cpa(D, a["mmsi"], k, a["L"], a["psi"], a["U"], ex, c, own=own, tg=tg)
             if world == "M":
                 m0 = len(a["rng"].log)
-                a["cmd"], s, p_act, p_back, ev = decide(pol, a["rng"], ex, look, own[1], a["psi"], typ)
+                a["cmd"], s, p_act, p_back, ev = decide(pol, a["rng"], ex, look, own[1], a["psi"], typ, a["rel"])
                 draws = a["rng"].log[m0:]
             else:
-                s, p_act, p_back, ev, draws = agent.origin_state(*look([ex, (0.0, 1.0)]), own[1]), 0.0, 0.0, None, []
+                s, p_act, p_back, ev, draws = agent.origin_state(*look([ex, (0.0, 1.0)]), own[1], a["rel"]), 0.0, 0.0, None, []
                 s["dev"] = abs(ex[0]) >= 5
             book(a["out"], k, a["cmd"], s, ev)
             note(a, n, ex, s, p_act, p_back, ev, draws, look, planes)
         for a in A:
             a["hist"].append(np.array([a["x"], a["y"]]))
-            a["x"], a["y"], a["hd"], a["sp"] = advance(a["x"], a["y"], a["hd"], a["sp"], a["psi"] + np.radians(a["ex"][0]), a["ex"][1] * a["U"], a["L"])
+            a["x"], a["y"], a["hd"], a["sp"] = a["plant"](a["x"], a["y"], a["hd"], a["sp"], a["psi"], a["ex"], a["U"], a["L"])
     return A, pair
 
 
@@ -202,7 +202,7 @@ def run_single(D, e, pol, seed, planes=True):
     ego, L, psi, U = int(e["ego"]), float(e["L_own"]), np.radians(e["psi_plan"]), e["U_plan_kn"] * KN
     k0, k1, day = int(e["k_start"]), int(e["k_end"]), int(e["date"].replace("-", ""))
     (x, y), v = D.own(ego, k0)
-    a = dict(mmsi=ego, own=True, x=float(x), y=float(y), hd=float(np.arctan2(v[0], v[1])), sp=float(np.hypot(*v)), L=L, psi=psi, U=U, cmd=(0.0, 1.0), out=new_out(), rec=[], evs=[], planes=[])
+    a = dict(mmsi=ego, own=True, x=float(x), y=float(y), hd=float(np.arctan2(v[0], v[1])), sp=float(np.hypot(*v)), L=L, psi=psi, U=U, cmd=(0.0, 1.0), out=new_out(), rec=[], evs=[], planes=[], rel=agent.relations(D, ego, k0), plant=agent.Plant())
     rng, typ = Tape(np.random.default_rng([day, int(e["enc"]), seed])), (lambda m: str(D.typ.get(m) or "ship"))
     for k in range(k0, k1 + 1, STEP):
         own = (np.array([a["x"], a["y"]]), np.array([a["sp"] * np.sin(a["hd"]), a["sp"] * np.cos(a["hd"])]))
@@ -210,14 +210,14 @@ def run_single(D, e, pol, seed, planes=True):
         look = lambda c: ap.cpa(D, ego, k, L, psi, U, ex, c, own=own, real=False)
         if pol is not None:
             m0 = len(rng.log)
-            a["cmd"], s, p_act, p_back, ev = decide(pol, rng, ex, look, own[1], psi, typ)
+            a["cmd"], s, p_act, p_back, ev = decide(pol, rng, ex, look, own[1], psi, typ, a["rel"])
             draws = rng.log[m0:]
             book(a["out"], k, a["cmd"], s, ev, agent.world_point(D, ego, k, L, psi, U, ex, own) if ev is not None and ev["type"] == "step" else None)
         else:
-            s, p_act, p_back, ev, draws = agent.origin_state(*look([ex, (0.0, 1.0)]), own[1]), 0.0, 0.0, None, []
+            s, p_act, p_back, ev, draws = agent.origin_state(*look([ex, (0.0, 1.0)]), own[1], a["rel"]), 0.0, 0.0, None, []
             book(a["out"], k, a["cmd"], s, ev)
         note(a, (k - k0) // STEP, ex, s, p_act, p_back, ev, draws, look, planes)
-        a["x"], a["y"], a["hd"], a["sp"] = advance(a["x"], a["y"], a["hd"], a["sp"], psi + np.radians(ex[0]), ex[1] * U, L)
+        a["x"], a["y"], a["hd"], a["sp"] = a["plant"](a["x"], a["y"], a["hd"], a["sp"], psi, ex, U, L)
     return [a], {}
 
 
@@ -382,7 +382,7 @@ def measure(S):
 def defects(S):
     """Which other methods show a defect on this scene, measured the same way for every method (own ship: commands, offset, speed)."""
     out = {}
-    for who in ("net", "kvo", "zvo", "ism", "hbpvo"):
+    for who in ("net", "kvo", "sbmpc", "zvo", "ism", "hbpvo"):
         rr = [r for (w, n), r in S["runs"].items() if w == who]
         close = min(r["d_scene"] for r in rr) < BAND * NM
         off, cmd, u = max(r["off"][0] for r in rr), max(r["n_cmd"][0] for r in rr), min(r["u_min"][0] for r in rr)        # the own ship
@@ -529,7 +529,7 @@ def write(S, case, dst):
     return dict(case=case, id=S["id"], kind=S["kind"], encounter=S["type"], encounter_en=TYPE[S["type"]], rank=S["rank"], steered_ships=n_s,
                 recorded_ships=len(S["rec"]), recorded_ships_near_plan=S["near"], minutes=S["minutes"], minutes_after=round(S["after"], 1), plan_kept_nm=g("keep", "closest_pair_nm", min), crews_nm=g("crew", "closest_pair_nm", min),
                 tern_scene_min_nm=g("agent", "closest_scene_nm", min), tern_scene_max_nm=g("agent", "closest_scene_nm", max), tern_max_offset_deg=g("agent", "all_max_offset_deg", max),
-                **{f"{w}_scene_min_nm": g(w, "closest_scene_nm", min) for w in ("net", "kvo", "zvo", "ism", "hbpvo")}, planes=len(F), text_en=S["en"])
+                **{f"{w}_scene_min_nm": g(w, "closest_scene_nm", min) for w in ("net", "kvo", "sbmpc", "zvo", "ism", "hbpvo")}, planes=len(F), text_en=S["en"])
 
 
 # ---------------------------------------------------------------- all scenes

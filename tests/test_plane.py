@@ -33,10 +33,10 @@ def test_response_to_a_turn_order():
 
 
 def test_other_methods_in_a_head_on_meeting():
-    """Two ships of 150 m meet head-on, 6 km apart. Both run the same method. keep: they collide; kvo, zvo, ism: they pass clear."""
+    """Two ships of 150 m meet head-on, 6 km apart. Both run the same method. keep: they collide; kvo, zvo, ism, sbmpc: they pass clear."""
     from tern.baselines import runner as bl
     closest = {}
-    for method in ("keep", "kvo", "zvo", "ism"):
+    for method in ("keep", "kvo", "zvo", "ism", "sbmpc"):
         a = bl.ship("a", 0.0, 0.0, np.array([0.0, U]), L, ctrl=bl.policy(method))
         b = bl.ship("b", 0.0, 6000.0, np.array([0.0, -U]), L, ctrl=bl.policy(method))
         d = np.inf
@@ -52,4 +52,11 @@ def test_other_methods_in_a_head_on_meeting():
                 bl.step_ship(s, t, 5.0, s.P)
         closest[method] = d
     assert closest["keep"] < 1.0
-    assert all(closest[m] > 150.0 for m in ("kvo", "zvo", "ism")), closest
+    assert all(closest[m] > 150.0 for m in ("kvo", "zvo", "ism", "sbmpc")), closest
+
+
+def test_the_main_table_compares_the_planners_at_one_safety_distance():
+    """0.52 n mile for every planner that reads a distance; zvo works out its own region (configs/baselines.json)."""
+    from tern.baselines import runner as bl
+    from tern.config import B
+    assert all(bl.safe_spec(m) == dict(mode="fixed", nm=0.52) for m in ("kvo", "hbpvo", "hbpvo_pub", "sbmpc")) and B["ism"]["r_fixed_nm"] == 0.52

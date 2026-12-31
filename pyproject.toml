@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tern"
-version = "1.0.0"
+version = "1.1.0"
 description = "TERN: learning human interaction behaviour for rule-governed social navigation at sea (code of the IJRR paper)"
 readme = "README.md"
 requires-python = ">=3.10"

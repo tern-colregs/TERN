@@ -138,6 +138,7 @@ def start_run(command, argv):
         commit = None
     env = dict(command=" ".join(["tern"] + list(argv)), started=time.strftime("%Y-%m-%d %H:%M:%S"), run=config.RUN, tern=__version__,
                commit=commit, python=sys.version.split()[0], platform=platform.platform(), libraries=versions,
+               overrides={k: v for k, v in sorted(os.environ.items()) if k.startswith("TERN_") and k not in ("TERN_RUN", "TERN_VERBOSE")},
                configs=str(config.config_dir()), data_dir=str(config.ROOT), output=str(OUT))
     (rec / "env.json").write_text(json.dumps(env, indent=1), encoding="utf-8")
     _run.update(dir=rec, steps=[], t0=time.time(), command=command, ran=set())

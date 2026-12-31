@@ -16,7 +16,7 @@ Every path below is relative to `results/<run>/` (the paper: run `default`); a s
 | Onset detection lag 3-14 s; 60 s velocities about 20 s early (Section 4.2, Table 1 'S') | `experiments` (onset) | `onset_simulation.json` | `experiments/onset_simulation.py` |
 | Noise of the reconstruction (2.14 deg, 3.28 %, 1.55 deg; Table 1 'N') | `experiments` (noise) | `noise_check_all.json` | `experiments/noise_check.py` |
 | Sensitivity to the merge thresholds (Table 2) | `experiments` (merge) | `merge_sensitivity.json` | `experiments/merge_sensitivity.py` |
-| Limiting target and more urgent conflicts (Section 4.3.2: 1.91 %, 10,931 encounters) | `experiments` (limiting) | `limiting_check_fit.json` | `experiments/limiting_target.py` |
+| Limiting target and more urgent conflicts (Section 4.3.2: 1.91 %, 10,931 encounters); another ship inside the band that asks for another direction (1.08 % of the steps) | `experiments` (limiting) | `limiting_check_fit.json` | `experiments/limiting_target.py` |
 
 ## TERN (Section 5)
 
@@ -24,6 +24,7 @@ Every path below is relative to `results/<run>/` (the paper: run `default`); a s
 |---|---|---|---|
 | Tables H, D, B (Tables 4, Figures 11, 12b); network | `fit` | `tables.json`, `components.json`, `models.pkl` | `agent.py`, `network.py`, `stages/fit.py` |
 | Table H with several pressing targets (18,111 steps, ratio 0.89) | `experiments` (concurrent) | `concurrent_targets.txt` | `experiments/concurrent_targets.py` |
+| Moment of the first turn of the crews and of TERN; table H on the test days; background turns; distance reached without the cut at the band edge; origin of the test set; group Nin; passages below 0.1 n mile one by one | `experiments` (further) | `further_checks.json`, `further_checks.md`, `further_nin.csv`, `further_close.csv` | `experiments/further_checks.py` |
 
 ## Evaluation (Section 6)
 
@@ -32,14 +33,24 @@ Every path below is relative to `results/<run>/` (the paper: run `default`); a s
 | Replay and closed loop of TERN and the network (Table 8) | `evaluate` (validate) | `validate.json`, `replay.parquet`, `multi*.parquet` | `stages/validate.py`, `agent.py`, `closed_loop.py` |
 | Published planners; HB-PVO curve (Table 19: 9,559 samples); comparison (Table 10) | `evaluate` (compare) | `compare.json`, `base_*.parquet`, `hbpvo_curve.json`, `timing.json`, `cases.json` | `stages/compare.py`, `baselines/`, `metrics.py` |
 | Whole-scene measures (Table 11, L0.10, Frechet, passing side) | `evaluate` (scene) | `scene_metrics/summary.json` | `stages/scene.py`, `scene_metrics.py` |
-| Directional condition of the crews, C_K = 71.29 % (Table 10) | `experiments` (crew_ck) | `crew_ck.json` | `experiments/crew_directional.py` |
+| Directional condition of the crews, C_K = 72.35 % (Table 10) | `experiments` (crew_ck) | `crew_ck.json` | `experiments/crew_directional.py` |
 | Outcomes by role (Tables 12, 14) | `experiments` (roles) | `role_outcomes.json` | `experiments/outcomes_by_role.py` |
 | Close passages without a command (Section 6.4.1) | `experiments` (close) | `close_noact_summary.json` | `experiments/close_passages.py` |
-| Fixed conflict pairs, Eq. (18) (2.44 % vs 5.59 %), denominators | `experiments` (review) | `review_recheck.json`, `scene_metrics/pairs_eq18.json` | `experiments/review_numbers.py` |
+| Fixed conflict pairs, Eq. (18) (0.21 % vs 1.81 %), denominators | `experiments` (review) | `review_recheck.json`, `scene_metrics/pairs_eq18.json` | `experiments/review_numbers.py` |
 | HB-PVO on the scenarios of its own paper (Section 6.3) | `experiments` (hbpvo) | `hbpvo_original.json` | `experiments/hbpvo_original.py` |
 | Velocity observed from past positions only (Section 6.4.4) | `experiments` (lookahead, causal) | `obs_lookahead.json`, `causal_scene_check.json`, run `<run>_causal` | `experiments/causal_velocity.py`, `experiments/causal_compare.py` |
 | Published planners deciding every 30 s (Table 17) | `experiments` (dec30) | run `<run>_dec30`: `dec30_compare.csv`, `.md` | `experiments/decision_period_compare.py` |
-| Ablations (Table 13, Figure 18; back_A 94.28 %), steps by turn needed | `experiments` (ablation) | `ablation.json`, `need.json` | `stages/ablation.py` |
+| Ablations (Table 13, Figure 18; back_A 94.45 %), steps by turn needed | `experiments` (ablation) | `ablation.json`, `need.json` | `stages/ablation.py` |
+
+## Sensitivity (`tern sensitivity`)
+
+| Subject | Step | File | Code |
+|---|---|---|---|
+| Settings of the published planners, chosen on the fitting days | `sensitivity` (tune) | `tuning.md`, `tuning.csv`, `tuning_choice.json` | `experiments/tune_planners.py` |
+| One setting changed at a time; errors of the ship model; longer runs; encounters drawn at random | `sensitivity` (tests) | `sensitivity.md`, `sensitivity.csv`, runs `<run>_<test>` | `experiments/sensitivity.py`, `experiments/sensitivity_compare.py` |
+| Range at which an overtaking relation starts | `sensitivity` (overtaking) | `overtaking_sensitivity.md`, runs `<run>_ot2`, `<run>_ot4` | `experiments/overtaking_range.py`, `experiments/overtaking_compare.py` |
+| All planners at 0.52 and at 0.30 n mile; emergency check at 0.3 n mile | `sensitivity` (common) | `common_distance.md`, `.csv`, `.json`, runs `<run>_fixed030_replay`, `<run>_guard03` | `experiments/common_distance.py` |
+| Hull overlap (size and antenna place of the AIS static data) | `evaluate` (scene) | `scene_metrics/summary.json`, `scene_metrics/pairs.parquet` | `scene_metrics.py` |
 
 ## Figures
 
@@ -58,7 +69,8 @@ The plotting scripts are not part of this repository. Every figure is drawn from
 | Figure 14 | `cases.json` |
 | Figures 15-17 | `compare.json`, `scene_metrics/summary.json`, `scene_metrics/replay_A_closest.json`, `scene_metrics/pairs_eq18.json` |
 | Figure 18 | `ablation.json` |
-| Appendix, Cases 01-06 | `showcase/package/data/<case>/` (step cases: encounters 2026-08-25#362, 2026-08-29#252, 2026-09-01#406, 2026-08-03#53, 2026-08-25#354, 2026-09-20#152) |
+| New figures: moment of acting, distance reached, safety against effort | `new_figures.json` (acting, distance, effort) |
+| Appendix, Cases 01-06 | `showcase/package/data/<case>/` (step cases: encounters 2026-09-16#257, 2026-08-29#252, 2026-09-01#406, 2026-08-03#53, 2026-08-25#354, 2026-09-20#152) |
 
 `figdata.json` is written by `tern figures --only data` from `collect.json`, `analysis.json`, `tables.json`, `components.json`,
 `density.parquet` and `turns.parquet`.

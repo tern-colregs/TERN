@@ -27,7 +27,7 @@ import time
 import numpy as np
 import pandas as pd
 
-from tern.config import BASELINES, CASES_PER_KIND, FIT_END, KINDS, KN, MAIN, N_DRAWS, N_TIMING, NM, OUT, PS, US, B
+from tern.config import BASELINES, CASES_PER_KIND, CLOSED, FIT_END, KINDS, KN, MAIN, N_DRAWS, N_TIMING, NM, OUT, PS, US, B
 from tern import agent
 from tern.baselines import runner as baselines
 from tern import metrics
@@ -104,7 +104,7 @@ def _note(name, methods):
 def base_runs(world, methods, workers):
     E, _ = agent.test_set()
     if world == "multi":
-        E = E[E["group"].isin(["A", "Nin"])]
+        E = E[E["group"].isin(CLOSED)]
     rows, pairs = [], []
     for _, r, p, _ in parallel(baselines.day_runs, [(d, g.to_dict("records"), methods, world) for d, g in E.groupby("date")], workers, world):
         rows += r

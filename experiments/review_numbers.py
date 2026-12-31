@@ -1,4 +1,4 @@
-"""Numbers asked for by the second review (2026-12-17), from the result files of run 'full'. No new simulation runs.
+"""Counts of the paper that its main tables do not hold, from the result files of a run. No new simulation runs.
 
   1  fixed controlled-ship conflict pairs measured as Eq. (18): the 30 s grid with linear interpolation (scene_metrics/pairs.parquet),
      pairs whose Keep-plan closest distance is below 0.3 nmi and whose recorded (crew) distance exists
@@ -24,7 +24,8 @@ NM, BAND, B = 1852.0, 0.3, 2000
 import outcomes_by_role as RO                                   # noqa: E402
 
 KEY = ["date", "enc", "a", "b"]
-METHODS = ["crew", "agent", "agent_like", "net", "kvo", "zvo", "ism", "hbpvo", "hbpvo_pub", "keep", "act_now", "return_now", "agent_global"]
+METHODS = ["crew", "agent", "agent_like", "net", "kvo", "zvo", "ism", "hbpvo", "hbpvo_pub", "keep", "act_now", "return_now", "agent_global",
+           "sbmpc", "net_when", "no_rules", "net_s1", "net_s2", "when_const", "when_dcpa", "when_cum", "back_passed", "guard01"]
 
 
 # ---------------------------------------------------------------- day-cluster bootstrap (the same draws for every quantity)

@@ -14,7 +14,7 @@ records, the own ship keeping that command. At each step, among the approaching 
     python experiments/limiting_target.py --part all                         all days
     python experiments/limiting_target.py --stats                            the summary again from the csv
 
-Writes output/<run>/limiting_check_{part}.csv (one row per step) and limiting_check_{part}.json (the summary), and prints the summary.
+Writes results/<run>/limiting_check_{part}.csv (one row per step) and limiting_check_{part}.json (the summary), and prints the summary.
 """
 from _common import DAYS, OUT, RESULTS, RUN, WORKERS          # noqa: E402,F401
 import argparse
@@ -37,60 +37,43 @@ if str(HERE.parent / "src") not in sys.path:
 def day_rows(day):
     """The steps of one day, read the same way as plane.steps_day, with every approaching ship kept."""
     from tern.core import plane as ap
-    from tern.config import BAND, EVENTS, GUARD_D, GUARD_T, KN, NM, STEP
+    from tern.config import BAND, GUARD_D, GUARD_T, NM
     t0 = time.time()
     E = ap.encounters(day).set_index("enc")
     S = pd.read_parquet(ap.ROOT / day / "changes.parquet", columns=["enc", "ego", "i", "kind", "k_d", "dpsi", "u"])
     D = ap.Day(day)
     rows = []
 
-    def role(ov, t):
-        return ap.colregs_role(ap.Ship("own", np.zeros(2), float(np.arctan2(ov[0], ov[1])), float(np.hypot(*ov))),
-                               ap.Ship("j", t[2], float(np.arctan2(t[3][0], t[3][1])), float(np.hypot(*t[3]))))
-
-    for enc, g in S[S["enc"].isin(E.index)].sort_values(["enc", "i"]).groupby("enc"):
-        e = E.loc[enc]
-        psi, U = np.radians(e["psi_plan"]), e["U_plan_kn"] * KN
-        g = g.reset_index(drop=True)
-        for n in range(len(g)):
-            r = g.iloc[n]
-            if r["kind"] not in ["start"] + EVENTS[:-1]:
-                break
-            nxt = g.iloc[n + 1] if n + 1 < len(g) else None
-            event = nxt is not None and nxt["kind"] in EVENTS
-            k_stop = int(nxt["k_d"]) if nxt is not None else int(e["k_end"])
-            cmd = (float(r["dpsi"]), float(r["u"]))
-            for k in range(k_stop, int(r["k_d"]), -STEP):
-                res = ap.cpa(D, r["ego"], k, e["L_own"], psi, U, cmd, [cmd])
-                if res is None:
-                    continue
-                tg, sim = res
-                if not tg:
-                    continue
-                dm, tm = sim["dmin"][:, 0] / NM, sim["tmin"][:, 0] / 60          # n mile, min
-                app = np.flatnonzero(tm > 0)
-                if not len(app):
-                    continue
-                j = int(app[np.argmin(dm[app])])
-                oth = app[app != j]
-                band = oth[dm[oth] < BAND]                                       # other approaching ships inside the band
-                lim_band = bool(dm[j] < BAND)
-                lim_urg = bool(dm[j] < GUARD_D and 0 < tm[j] < GUARD_T)
-                urg_oth = oth[(dm[oth] < GUARD_D) & (tm[oth] > 0) & (tm[oth] < GUARD_T)]
-                earlier = band[tm[band] < tm[j]] if lim_band else band[:0]
-                row = dict(date=day, enc=int(enc), k=int(k), acted=int(event and k == k_stop), n_app=len(app), n_band=int(lim_band) + len(band),
-                           d_j=round(float(dm[j]), 4), t_j=round(float(tm[j]), 2), lim_band=lim_band, lim_urgent=lim_urg,
-                           earlier=bool(len(earlier)), earlier_half=bool(len(earlier) and tm[earlier].min() <= 0.5 * tm[j]),
-                           urgent_miss=bool(len(urg_oth) and not lim_urg), d_i=np.nan, t_i=np.nan, role_j="", role_i="", role_change=False,
-                           k_change=False)
-                if len(earlier):
-                    i = int(earlier[np.argmin(tm[earlier])])
-                    ov = D.own(r["ego"], k)[1]
-                    rj, ri = role(ov, tg[j]), role(ov, tg[i])
-                    K = {"HEADON": "HO", "CROSS_GIVEWAY": "GW", "CROSS_STANDON": "SO"}             # roles with a directional condition
-                    row.update(d_i=round(float(dm[i]), 4), t_i=round(float(tm[i]), 2), role_j=str(rj), role_i=str(ri), role_change=bool(rj != ri),
-                               k_change=bool(K.get(str(rj), "none") != K.get(str(ri), "none")))
-                rows.append(row)
+    for enc, e, r, nxt, event, k_stop, cmd, dev, steps in ap.crew_steps(D, E, S):
+        for k, (tg, sim), types in reversed(steps):
+            if not tg:
+                continue
+            dm, tm = sim["dmin"][:, 0] / NM, sim["tmin"][:, 0] / 60          # n mile, min
+            app = np.flatnonzero(tm > 0)
+            if not len(app):
+                continue
+            j = int(app[np.argmin(dm[app])])
+            oth = app[app != j]
+            band = oth[dm[oth] < BAND]                                       # other approaching ships inside the band
+            lim_band = bool(dm[j] < BAND)
+            lim_urg = bool(dm[j] < GUARD_D and 0 < tm[j] < GUARD_T)
+            urg_oth = oth[(dm[oth] < GUARD_D) & (tm[oth] > 0) & (tm[oth] < GUARD_T)]
+            earlier = band[tm[band] < tm[j]] if lim_band else band[:0]
+            row = dict(date=day, enc=int(enc), k=int(k), acted=int(event and k == k_stop), n_app=len(app), n_band=int(lim_band) + len(band),
+                       d_j=round(float(dm[j]), 4), t_j=round(float(tm[j]), 2), lim_band=lim_band, lim_urgent=lim_urg,
+                       earlier=bool(len(earlier)), earlier_half=bool(len(earlier) and tm[earlier].min() <= 0.5 * tm[j]),
+                       urgent_miss=bool(len(urg_oth) and not lim_urg), d_i=np.nan, t_i=np.nan, role_j="", role_i="", role_change=False,
+                       k_change=False, k_other=False)
+            if lim_band and len(band):                                       # does another ship inside the band ask for another direction than the limiting ship?
+                need = lambda q: {"HEADON": "HO", "CROSS_GIVEWAY": "GW", "CROSS_STANDON": "SO"}.get(str(types[q]), "none")
+                row["k_other"] = any(need(q) not in ("none", need(j)) for q in band)
+            if len(earlier):
+                i = int(earlier[np.argmin(tm[earlier])])
+                rj, ri = types[j], types[i]
+                K = {"HEADON": "HO", "CROSS_GIVEWAY": "GW", "CROSS_STANDON": "SO"}             # roles with a directional condition
+                row.update(d_i=round(float(dm[i]), 4), t_i=round(float(tm[i]), 2), role_j=str(rj), role_i=str(ri), role_change=bool(rj != ri),
+                           k_change=bool(K.get(str(rj), "none") != K.get(str(ri), "none")))
+            rows.append(row)
     return day, rows, time.time() - t0
 
 
@@ -119,6 +102,8 @@ def summary(S, fit_end):
             k_change_pct_of_band_steps=share(B["k_change"].fillna(False).astype(bool)) if "k_change" in B else float("nan"),
             encounters_with_k_change_pct=round(100 * float(B.assign(kc=B["k_change"].fillna(False).astype(bool)).groupby(["date", "enc"])["kc"].any().mean()), 3)
                                          if "k_change" in B and len(B) else float("nan"),
+            k_other_steps=int(B["k_other"].sum()), k_other_pct_of_band_steps=share(B["k_other"]),
+            encounters_with_k_other_pct=round(100 * float(encB["k_other"].any().mean()), 3) if len(B) else float("nan"),
             urgent_miss_steps=int(X["urgent_miss"].sum()),
             urgent_miss_encounters=int(enc["urgent_miss"].any().sum()),
             urgent_miss_pct_of_steps=share(X["urgent_miss"]),

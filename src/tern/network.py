@@ -112,16 +112,16 @@ def _module(n_out):
     return Net()
 
 
-def _train(data, y, loss_fn, n_out, fit, name, batch, epochs, patience):
+def _train(data, y, loss_fn, n_out, fit, name, batch, epochs, patience, seed=0):
     """Train one network. data = (own, ships, mask); fit = rows used for the weights, the others stop the training
     (the epoch with the smallest loss on them is kept). Returns the weights as numpy arrays and the two losses."""
     torch = _torch()
-    torch.manual_seed(0)
+    torch.manual_seed(int(seed))
     T = [torch.as_tensor(a) for a in data] + [torch.as_tensor(np.asarray(y, np.float32))]
     tr, va = np.flatnonzero(fit), np.flatnonzero(~fit)
     net = _module(n_out)
     opt = torch.optim.Adam(net.parameters(), lr=RATE, weight_decay=DECAY)
-    rng, best, state, wait, t0 = np.random.default_rng(0), np.inf, None, 0, time.time()
+    rng, best, state, wait, t0 = np.random.default_rng(int(seed)), np.inf, None, 0, time.time()
     log.info(f"NETWORK {name}: training on {len(tr)} rows, at most {epochs} epochs; it stops when the loss on the {len(va)} rows of the stop days "
              f"has not fallen for {patience} epochs")
     batches = max(1, len(tr) // batch)
@@ -159,8 +159,9 @@ def _train(data, y, loss_fn, n_out, fit, name, batch, epochs, patience):
     return W, dict(rows=int(len(tr)), rows_stop=int(len(va)), epochs=int(ep + 1), loss=lt, loss_stop=best, weights=int(sum(v.size for v in W.values())))
 
 
-def fit(S, Tn, workers):
-    """Train the two networks on the fit days. S = the steps (with the label 'resolve' = opening turn at this step), Tn = the
+def fit(S, Tn, workers, seeds=(0,)):
+    """Train the two networks on the fit days, once for every seed (start of the weights and order of the samples); the samples and the stop
+    days are the same for all. Returns {seed: network}. S = the steps (with the label 'resolve' = opening turn at this step), Tn = the
     opening turns. The last VAL_SHARE of the fit days only stop the training; the validation days are never read."""
     torch = _torch()
     torch.set_num_threads(max(1, min(int(workers), 8)))
@@ -177,23 +178,28 @@ def fit(S, Tn, workers):
     own, ships, mask, ok = scenes(X, workers, "scenes of the steps")
     X, own, ships, mask = X[ok].reset_index(drop=True), own[ok], ships[ok], mask[ok]
     bce = torch.nn.functional.binary_cross_entropy_with_logits
-    Ww, iw = _train((own, ships, mask), X["resolve"].to_numpy()[:, None], bce, 1, ~X["date"].isin(late).to_numpy(), "WHEN", 256, 60, 6)
+    data_w, day_w = (own, ships, mask), ~X["date"].isin(late).to_numpy()
     shift = float(np.log(q))                                # the other steps were thinned by q: the odds of acting are q times smaller
-    log.info(f"NETWORK WHEN: its probability for each of the {len(X)} steps (for the background rate)")
-    p = 1 / (1 + np.exp(-(np.array([forward(Ww, o, s[m])[0][0] for o, s, m in zip(own, ships, mask)]) + shift)))
     w = np.where(X["resolve"] == 1, 1.0, 1 / q)
     ref = ((X["mn"] >= 0.5) & (X["mn"] < 1.0)).to_numpy()
-    bg = float(np.average(p[ref], weights=w[ref]))
     # HOW: the opening turns; side (starboard = 1) and size (in units of 10 deg)
     H = Tn.merge(E, on=["date", "enc"]).assign(k=lambda d: d["k_d"], dp=lambda d: d["dp0"], u=lambda d: d["u0"], psi=lambda d: d["psi_plan"])
     own, ships, mask, ok = scenes(H, workers, "scenes of the turns")
     H, own, ships, mask = H[ok].reset_index(drop=True), own[ok], ships[ok], mask[ok]
     y = np.c_[H["stbd"].to_numpy(float), H["aturn"].to_numpy(float) / 10.0]
     how = lambda out, t: bce(out[:, 0], t[:, 0]) + torch.nn.functional.smooth_l1_loss(out[:, 1], t[:, 1])
-    Wh, ih = _train((own, ships, mask), y, how, 2, ~H["date"].astype(str).isin(late).to_numpy(), "HOW", 32, 300, 25)
-    log.info(f"NETWORK: steps without an opening turn thinned to {q:.3f}; background {bg * 100:.2f} per 100 steps (table: see WHEN)")
-    return dict(when=Ww, how=Wh, shift=shift, bg=bg, info=dict(when=iw, how=ih, thinned=q, n_max=N_MAX, width=WIDTH, own=OWN_NAMES, ship=SHIP_NAMES,
-                                                              stop_days=len(late), fit_days=len(days) - len(late)))
+    day_h, out = ~H["date"].astype(str).isin(late).to_numpy(), {}
+    for seed in seeds:
+        tag = f" (training {seed})" if len(seeds) > 1 else ""
+        Ww, iw = _train(data_w, X["resolve"].to_numpy()[:, None], bce, 1, day_w, "WHEN" + tag, 256, 60, 6, seed)
+        log.info(f"NETWORK WHEN{tag}: its probability for each of the {len(X)} steps (for the background rate)")
+        p = 1 / (1 + np.exp(-(np.array([forward(Ww, o, s[m])[0][0] for o, s, m in zip(*data_w)]) + shift)))
+        bg = float(np.average(p[ref], weights=w[ref]))
+        Wh, ih = _train((own, ships, mask), y, how, 2, day_h, "HOW" + tag, 32, 300, 25, seed)
+        log.info(f"NETWORK{tag}: steps without an opening turn thinned to {q:.3f}; background {bg * 100:.2f} per 100 steps (table: see WHEN)")
+        out[int(seed)] = dict(when=Ww, how=Wh, shift=shift, bg=bg, info=dict(when=iw, how=ih, thinned=q, n_max=N_MAX, width=WIDTH, own=OWN_NAMES, ship=SHIP_NAMES,
+                                                                             stop_days=len(late), fit_days=len(days) - len(late), seed=int(seed)))
+    return out
 
 
 def p_when(N, sc):

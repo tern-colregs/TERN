@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from tern.core import plane as ap
-from tern.config import BAND, DELTA, DU_MIN, MAIN, NM, OUT, TURN_MIN
+from tern.config import BAND, CLOSED, DELTA, DU_MIN, MAIN, NM, OUT, TURN_MIN
 from tern.util import quant, read
 
 KEY = ["date", "enc"]
@@ -53,7 +53,7 @@ def off_test_set(E, files=None, who=None, gaps=True):
     Replay files hold all groups of the test set, multi-ship files the groups A and Nin.
     files, who: only these files / these names in column 'who'."""
     key = lambda X: set(zip(X["date"].astype(str), X["enc"].astype(int)))
-    keys = dict(replay=key(E), multi=key(E[E["group"].isin(["A", "Nin"])]))
+    keys = dict(replay=key(E), multi=key(E[E["group"].isin(CLOSED)]))
     days_now, out = set(E["date"].astype(str)), []
     for name, world in RUN_FILES.items():
         if (files is not None and name not in files) or not (OUT / f"{name}.parquet").exists():

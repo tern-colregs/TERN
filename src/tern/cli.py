@@ -5,9 +5,11 @@ TERN command line.
     tern process       encounters of the study, every encounter on the action plane, checks on the crews' behaviour
     tern fit           the tables of TERN (and the network of the learned variant)
     tern evaluate      TERN, its variants and the other methods on the validation days (replay and closed loop), whole-scene measures
-    tern experiments   ablations and the checks of the paper (sensitivity, robustness, closer looks)
+    tern experiments   ablations and the checks of the paper (robustness, closer looks)
     tern figures       what the figures of the paper and its appendix cases are drawn from
     tern all           all of the above in this order
+    tern sensitivity   after 'tern all': tuning of the published planners, one setting changed at a time, one safety distance for all
+                       planners. Takes many hours; each part can be run alone (--only)
     tern status        what a run holds so far
 
 Options
@@ -29,11 +31,11 @@ import time
 # command -> stages, in order. A stage is a module with STEPS = [(name, function(workers), [output files], what it does)].
 STAGES = {"data": "tern.data.run", "collect": "tern.stages.collect", "process": "tern.stages.process",
           "analyze": "tern.stages.analyze", "fit": "tern.stages.fit", "validate": "tern.stages.validate",
-          "compare": "tern.stages.compare", "scene": "tern.stages.scene", "ablation": "tern.stages.ablation", "checks": "tern.experiments",
+          "compare": "tern.stages.compare", "scene": "tern.stages.scene", "ablation": "tern.stages.ablation", "checks": "tern.experiments", "further": "tern.sensitivity",
           "figures": "tern.figures"}
 COMMANDS = {"data": ["data"], "process": ["collect", "process", "analyze"], "fit": ["fit"],
-            "evaluate": ["validate", "compare", "scene"], "experiments": ["ablation", "checks"], "figures": ["figures"]}
-ORDER = ["data", "process", "fit", "evaluate", "experiments", "figures"]
+            "evaluate": ["validate", "compare", "scene"], "experiments": ["ablation", "checks"], "figures": ["figures"], "sensitivity": ["further"]}
+ORDER = ["data", "process", "fit", "evaluate", "experiments", "figures"]      # tern all
 NEEDS = {"ablation": ("collect", "process", "analyze", "fit", "validate")}       # stages a stage reads from (default: all before it)
 
 
@@ -50,7 +52,7 @@ def _only_for(stage, steps, only):
 
 def status(config):
     print(f"run '{config.RUN}'   {config.OUT}")
-    for cmd in ORDER:
+    for cmd in COMMANDS:
         for stage in COMMANDS[cmd]:
             for step, _, outputs, what in _module(stage).STEPS:
                 if not outputs:
@@ -65,7 +67,7 @@ def status(config):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     ap = argparse.ArgumentParser(prog="tern", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=ORDER + ["all", "status"])
+    ap.add_argument("command", choices=list(COMMANDS) + ["all", "status"])
     ap.add_argument("--run", default="default", help="name of the run = sub-folder of the results folder (default: default)")
     ap.add_argument("--workers", type=int, help="processes for the steps that go day by day (default: configs/run.json)")
     ap.add_argument("--only", nargs="+", default=[], metavar="STEP", help="names of the steps to run (step or stage:step)")

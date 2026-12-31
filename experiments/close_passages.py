@@ -2,7 +2,7 @@
 
     tern experiments --only close   or   python experiments/close_passages.py [--below 0.2] [--group A]
 
-Reads output/<run>/scene_metrics/runs.parquet (TERN replay runs of the group with system_min_nm < --below and no counted
+Reads results/<run>/scene_metrics/runs.parquet (TERN replay runs of the group with system_min_nm < --below and no counted
 command), replays each run again with the same random generator as stage 5 (agent.replay_day: seed [date, enc, draw]) and logs
 every decision step: the clearance of the command in force m0 (all ships), the limiting target's predicted DCPA / TCPA,
 p_act, the draw r_H, the urgent check, and what the selector returned. Each run is then put in one class (first that holds):
@@ -13,7 +13,7 @@ p_act, the draw r_H, the urgent check, and what the selector returned. Each run 
   D  small change only     the selector changed the command by less than the counting threshold (5 deg, 0.10 speed ratio)
 
 Checks that the replay reproduces the stored run (no counted command, same closest range as replay.parquet).
-Writes output/<run>/close_noact_trace.csv (one row per run) and close_noact_summary.json.
+Writes results/<run>/close_noact_trace.csv (one row per run) and close_noact_summary.json.
 """
 from _common import DAYS, OUT, RESULTS, RUN, WORKERS          # noqa: E402,F401
 import argparse
@@ -59,8 +59,8 @@ def main():
     log = []
     orig = agent.decide
 
-    def traced(pol_, rng, cmd, look, ov, psi, typ):
-        new, s, p_act, p_back, ev = orig(pol_, rng, cmd, look, ov, psi, typ)
+    def traced(pol_, rng, cmd, look, ov, psi, typ, rel=None):
+        new, s, p_act, p_back, ev = orig(pol_, rng, cmd, look, ov, psi, typ, rel)
         log.append(dict(cmd0=cmd[0], u0=cmd[1], new0=new[0], newu=new[1], ev=None if ev is None else ev.get("type"),
                         level=None if ev is None else ev.get("level"), j=s.get("j", -1), mn=s.get("mn", np.nan),
                         tm=s.get("tm", np.nan), role=s.get("role", ""), m0=s.get("m0", np.nan), in_band=s.get("in_band", False),
@@ -110,6 +110,9 @@ def main():
     agent.decide = orig
 
     W = pd.DataFrame(rows)
+    if not len(W):                                           # no such run: nothing to trace
+        (OUT / "close_noact_summary.json").write_text(json.dumps(dict(group=o.group, below_nm=o.below, runs=n_all, close=n_close, close_no_command=0), indent=1), encoding="utf-8")
+        return print(f"no run of group {o.group} comes within {o.below} n mile without a command")
     W.to_csv(OUT / "close_noact_trace.csv", index=False)
     if W.empty:                                              # no such run (a small test run): the counts alone
         summ = dict(group=o.group, below_nm=o.below, runs=n_all, close=n_close, close_no_command=0)

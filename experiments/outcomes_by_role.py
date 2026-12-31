@@ -42,9 +42,9 @@ ROLES = [("HEADON", "HO", "port"), ("CROSS_GIVEWAY", "GW", "port"), ("OVERTAKING
          ("CROSS_STANDON", "SO", "first_port"), ("OVERTAKEN", "OV", "keep")]
 GIVE = {"HEADON", "CROSS_GIVEWAY", "OVERTAKING"}
 NAMES = dict(crew="Crew record", agent="TERN", agent_like="TERN, band edge", net="Network", kvo="KVO", zvo="ZVO", ism="ISM",
-             hbpvo="HB-PVO (refitted)", hbpvo_pub="HB-PVO (published)", keep="Keep plan", act_now="Acts at once",
+             hbpvo="HB-PVO (refitted)", hbpvo_pub="HB-PVO (published)", sbmpc="SB-MPC", keep="Keep plan", act_now="Acts at once",
              return_now="Returns when allowed")
-ORDER = ["crew", "agent", "agent_like", "net", "kvo", "zvo", "ism", "hbpvo", "hbpvo_pub", "keep", "act_now", "return_now"]
+ORDER = ["crew", "agent", "agent_like", "net", "kvo", "zvo", "ism", "hbpvo", "hbpvo_pub", "sbmpc", "keep", "act_now", "return_now"]
 
 
 def load_runs(out):
@@ -161,7 +161,7 @@ def show(T, title):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default=RUN)
-    ap.add_argument("--out", help="folder of the run's result files (default: output/<run>)")
+    ap.add_argument("--out", help="folder of the run's result files (default: results/<run>)")
     ap.add_argument("--du", type=float, help="smallest speed change counted in the crews' set-points (default: du_min of configs/method.json); "
                                              "the methods' commands were counted with du_min when their runs were made")
     ap.add_argument("--boot", type=int, default=2000)

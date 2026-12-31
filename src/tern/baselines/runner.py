@@ -7,26 +7,28 @@ Other methods on the same test (stage 6): the same encounters, the same ship dyn
     ism        Krasowski, Schaerdinger, Arcak, Althoff (2025), rule predicates           } written in baselines_lit.py
     hbpvo      Yuan et al. (2026), HB-PVO; its response curve fitted on the fit days here }
     hbpvo_pub  the same with the curve its paper gives
+    sbmpc      Johansen, Perez, Cristofaro (2016), simulation-based MPC; written in published.py
     keep       never leaves the plan
 
 kvo, from the paper: velocity obstacle of every ship (disc B + (-A)); rule selector: a COLREGS rule applies to a ship when
 0 <= t_CPA <= t_max and d_CPA <= d_min under the present velocities; for overtaking, head-on and crossing from the right the
 velocities that leave the other ship on the starboard side (set V1) are forbidden; the admissible velocity of least cost
 ||v_ref - v|| is ordered; a stand-on ship has no rule constraint, only the velocity obstacle. Set here (the paper gives no
-values, its boats are 10 m long): disc radius = the safe distance of the pair (d_safe) and d_min = d_conf; t_max = 12 min, also
+values, its boats are 10 m long): disc radius = the safe distance of the pair (d_safe) and d_min = d_conf; t_max_min, also
 the horizon of the velocity obstacle (all three in configs/baselines.json); candidates = the grid of the action plane (course +-90 deg by 3 deg, speed 0.2 to 1.2 of the plan speed);
 a rule stays in force until its ship has passed (t_CPA < 0); decision every 10 s (the paper: 1 s); v_ref = the plan.
 
 Simulation: all ships move together in steps of 5 s. A controlled ship decides every dec_s seconds from the scene it sees
 (the other ships straight on at their observed velocity); its orders take effect through the order delay and the response
 model of method.json. A ship that is not controlled follows its recorded track.
-Observation (observe(), 2026-12-17): the same as TERN and the network. Background ships: plane.Day.targets around the ship's own
+Observation (observe()): the same as TERN and the network. Background ships: plane.Day.targets around the ship's own
 simulated position at the last track step; other controlled ships: their displacement over the last 120 s. (Before: the ships
 collected along the own ship's recorded track, and the true velocity of the other controlled ships.)
 """
 import json
 import os
 import time
+from dataclasses import replace
 from itertools import combinations
 
 import numpy as np
@@ -36,7 +38,7 @@ from tern import agent
 from tern import core as T
 from tern.core import plane as ap
 from tern import closed_loop as multi
-from tern.baselines.published import HBPVO, ISM, TYPE, ZhangVO, r_aug, tcr_of
+from tern.baselines.published import HBPVO, ISM, SBMPC, TYPE, ZhangVO, r_aug, tcr_of
 from tern.config import DT, FIT_END, KN, NM, OBS, OUT, R_SCENE, SIM_DT, STEP, TURN_MIN, USET, DU_MIN, B
 from tern.core import DEG, Ship, colregs_role, wrap
 
@@ -91,6 +93,12 @@ class SimShip:
         return np.array([float(np.mean(np.asarray(r["vx"])[sel])), float(np.mean(np.asarray(r["vy"])[sel]))])
 
 
+def simulated(P):
+    """The response the simulated ship really has (configs/method.json, plant), from the response P the planners predict with."""
+    q = agent.PLANT
+    return replace(P, Tn=P.Tn * q["lag"], tau=P.tau * q["lag"], kR=P.kR / q["rate"], delay=float(q["delay_s"]))
+
+
 def step_ship(s, t, dt, P):
     """One integration step of the response model (the same as core.simulate); a replayed ship moves along its record."""
     if s.replay is not None:
@@ -106,14 +114,20 @@ def step_ship(s, t, dt, P):
     rmax = Uu / (P.kR * P.L)
     e = float(wrap(pc - s.psi))
     st = np.sign(e) * min(abs(e) * (1 - np.exp(-dt / Tp)), rmax * dt)
-    s.x += dt * vx
-    s.y += dt * vy
+    cx, cy = agent.DRIFT if s.ctrl is not None else (0.0, 0.0)      # a recorded velocity is over the ground: it holds the current already
+    s.x += dt * (vx + cx)
+    s.y += dt * (vy + cy)
     s.psi = float(wrap(s.psi + st))
     s.U = max(0.0, s.U + (uc - s.U) * (1 - np.exp(-dt / (P.tau * P.L))))
 
 
 def _course_speed(v):
     return float(np.arctan2(v[0], v[1])), float(np.hypot(*v))
+
+
+def safe_spec(name):
+    """The rule of the safe distance of one planner: its own (configs/baselines.json, d_safe in its block), else the shared one."""
+    return (B.get({"hbpvo_pub": "hbpvo"}.get(name, name)) or {}).get("d_safe") or B["d_safe"]
 
 
 class Ctx:
@@ -136,7 +150,7 @@ class Ctx:
             if t < getattr(o, "t0", 0.0) - 1e-6 or np.hypot(*(p - [own.x, own.y])) >= radius or o.name not in own.roles:
                 continue
             tg.append(T.Target(o.name, p - np.array([own.x, own.y]), v, o.L or 0.0, own.roles[o.name], o.special,
-                               T.d_safe_m(B["d_safe"], P.L, o.L or 0.0), B["d_conf_nm"] * NM))
+                               T.d_safe_m(safe_spec(getattr(own.ctrl, "name", "")), P.L, o.L or 0.0), B["d_conf_nm"] * NM))
         self.sc = T.Scene(own.plan_U, own.plan_psi, tg, own.special)
         psiA, UA = own.command(t, P.delay)
         self.init = T.Init(0.0, 0.0, 0.0, own.psi, own.U, psiA, UA)
@@ -241,7 +255,7 @@ def hb_curve(cache={}):
     return cache["curve"]
 
 
-DEC_S = os.environ.get("TERN_DEC_S")                     # sensitivity check (2026-12-19): every published planner decides every DEC_S
+DEC_S = os.environ.get("TERN_DEC_S")                     # sensitivity check: every published planner decides every DEC_S
                                                             # seconds instead of its own period (TERN's 30 s: no order is waiting in the delay)
 
 
@@ -254,6 +268,8 @@ def policy(name):
         c = ISM(B["ism"], B["min_len_m"])
     elif name in ("hbpvo", "hbpvo_pub"):
         c = HBPVO(hb_settings(), curve=hb_curve() if name == "hbpvo" else None)
+    elif name == "sbmpc":
+        c = SBMPC(B["sbmpc"])
     else:
         c = {"kvo": KuwataVO, "keep": Keep}[name]()
     if DEC_S:
@@ -295,7 +311,7 @@ def hb_samples_day(args):
                 continue
             role = colregs_role(me, Ship(str(m), np.asarray(p, float), float(np.arctan2(v[0], v[1])), float(np.hypot(*v))))
             L_t = D.L.get(m)
-            R = r_aug(T.d_safe_m(B["d_safe"], float(e["L_own"]), 0.0 if L_t is None or L_t != L_t else float(L_t)), c)
+            R = r_aug(T.d_safe_m(safe_spec("hbpvo"), float(e["L_own"]), 0.0 if L_t is None or L_t != L_t else float(L_t)), c)
             x = tcr_of(p, v, R, TYPE[role], np.radians(e["psi_plan"]), r["u0"] * e["U_plan_kn"] * KN, c)
             out.append(dict(date=day, enc=int(r["enc"]), tcr=x, role=role, kind=TYPE[role]))
     return day, out, time.time() - t0
@@ -345,7 +361,7 @@ def ship(name, x, y, v, L, plan_v=None, replay=None, ctrl=None):
     pv = v if plan_v is None else plan_v
     L = float(L) if L is not None and L == L else None      # length unknown
     s = SimShip(str(name), x, y, float(np.arctan2(v[0], v[1])), float(np.hypot(*v)), L, float(np.arctan2(pv[0], pv[1])), float(np.hypot(*pv)), False, replay)
-    s.ctrl, s.P = ctrl, ap.params(L or 0.0)                 # the response model of method.json; unknown length: the smallest
+    s.ctrl, s.P, s.P_sim = ctrl, ap.params(L or 0.0), simulated(ap.params(L or 0.0))                 # the response model of method.json; unknown length: the smallest
     s.t0 = max(0.0, float(replay["t"][0])) if replay is not None else 0.0
     s.every = max(1, int(round(float(ctrl.dec_s) / SIM_DT))) if ctrl is not None else 1
     return s
@@ -427,7 +443,7 @@ def run(D, e, method, world, detail=False, clock=None):
         for s in ships:
             if s.replay is not None and t + dt > s.replay["t"][-1]:
                 s.replay, s.plan_psi, s.plan_U, s.orders = None, s.psi, s.U, [(-1e9, s.psi, s.U)]      # end of its record: straight on
-            step_ship(s, t, dt, s.P)
+            step_ship(s, t, dt, s.P_sim)
     if world == "replay":
         out.update(rot=rot, **agent.around(D, e, K, X, Y))
     return out, pair, ctrl

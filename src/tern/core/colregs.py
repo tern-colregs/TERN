@@ -79,3 +79,34 @@ def colregs_role(own: Ship, other: Ship, headon_tol=10.0, parallel_tol=22.5):
     if 0 < beta <= 112.5:
         return "CROSS_GIVEWAY"
     return "CROSS_STANDON"
+
+
+class Relations:
+    """The type of encounter of one own ship towards every other ship over time (Rule 13 (b) and (d)).
+        start   one ship is more than 22.5 deg abaft the beam of the other, is faster, approaches (predicted TCPA > 0) and is
+                within start_nm n mile: the own ship is OVERTAKING if she is that ship, OVERTAKEN if the other one is
+        kept    whatever the bearing does afterwards
+        end     predicted TCPA = 0 and range >= end_nm n mile ('finally past and clear')
+    Without a relation the type is colregs_role() of the present geometry. TCPA is read under the command in force.
+    start_nm = 0: no relation is ever kept, the type is colregs_role() at every step."""
+
+    def __init__(self, start_nm, end_nm):
+        self.start, self.end, self.kept = start_nm * 1852.0, end_nm * 1852.0, {}
+        self.log_none = 0.0                                  # version when_cum: log of the probability that no draw has come up so far
+
+    def update(self, ov, tg, tcpa):
+        """One step. ov = own velocity (m/s); tg = the ships of the scene (mmsi, source, relative position, velocity, status);
+        tcpa = their predicted TCPA under the command in force. Returns the type towards every ship, in the order of tg."""
+        own, out = Ship("own", np.zeros(2), float(np.arctan2(ov[0], ov[1])), float(np.hypot(*ov))), []
+        for (m, _, p, v, _), tau in zip(tg, tcpa):
+            other = Ship(str(m), np.asarray(p, float), float(np.arctan2(v[0], v[1])), float(np.hypot(*v)))
+            rng = float(np.hypot(*p))
+            if m in self.kept and tau <= 0 and rng >= self.end:
+                del self.kept[m]
+            if m not in self.kept and tau > 0 and rng <= self.start:
+                if 112.5 < rel_bearing_deg(other.p, other.course, own.p) < 247.5 and own.U > other.U:
+                    self.kept[m] = "OVERTAKING"
+                elif 112.5 < rel_bearing_deg(own.p, own.course, other.p) < 247.5 and other.U > own.U:
+                    self.kept[m] = "OVERTAKEN"
+            out.append(self.kept.get(m) or colregs_role(own, other))
+        return out

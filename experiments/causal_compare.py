@@ -7,7 +7,7 @@ Its scene measures (step scene of the causal run, methods crew keep agent agent_
      the causal value, the value of 'full' and its 95 % day-bootstrap interval; whether the causal value lies inside it
   2  the fixed controlled-ship conflict pairs measured as Eq. (18) (as experiments/review_numbers.py): pair runs below 0.2 and 0.1 nmi
 Run by 'tern experiments' (step causal), after the causal run.
-Writes output/causal_scene_check.csv and output/causal_scene_check.json and prints a report.
+Writes results/<run>/causal_scene_check.csv and results/<run>/causal_scene_check.json and prints a report.
 """
 from _common import DAYS, OUT, RESULTS, RUN, WORKERS          # noqa: E402,F401
 import json

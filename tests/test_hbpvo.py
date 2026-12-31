@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 from scipy.special import ndtr
 
 from tern.baselines import runner as baselines
@@ -13,6 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments"))
 import hbpvo_original as SC                                 # noqa: E402
 
 C = dict(B["hbpvo"], speeds=USET.tolist())
+
+
+@pytest.fixture(autouse=True)
+def shared_distance(monkeypatch):
+    """These tests set the shared safety distance themselves: the planner's own one (configs/baselines.json, the distance of the main table) is out of the way."""
+    monkeypatch.setitem(B["hbpvo"], "d_safe", None)
 
 
 def test_collision_probability_against_draws():

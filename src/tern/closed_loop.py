@@ -16,7 +16,7 @@ import numpy as np
 from tern.config import DT, KN, MAIN, NM, OBS, OUT, R_SCENE, STEP
 from tern import agent
 from tern.core import plane as ap
-from tern.agent import Policy, advance, book, decide, new_out, plane
+from tern.agent import Plant, Policy, book, decide, new_out, plane
 
 HIST = int(OBS * DT / (STEP * DT))                      # steps of 30 s in the 120 s over which a ship's velocity is observed
 
@@ -40,7 +40,7 @@ def start(D, e):
                       L=float(Lm), psi=float(np.arctan2(vs[0], vs[1])), U=float(np.hypot(*vs))))
     for a in A:
         v0 = np.array([a["U"] * np.sin(a["psi"]), a["U"] * np.cos(a["psi"])])
-        a.update(cmd=(0.0, 1.0), out=new_out(), hist=[np.array([a["x"], a["y"]]) - v0 * STEP * DT * n for n in range(HIST, 0, -1)], steps=[], pts=[], ev=[])
+        a.update(cmd=(0.0, 1.0), out=new_out(), hist=[np.array([a["x"], a["y"]]) - v0 * STEP * DT * n for n in range(HIST, 0, -1)], steps=[], pts=[], ev=[], rel=agent.relations(D, a["mmsi"], k0), plant=Plant())
     return A
 
 
@@ -68,9 +68,9 @@ def run(D, e, pol, seed, world, detail=False):
             a["ex"] = ex
             if world == "M":
                 look = lambda c, a=a, own=own, tg=tg, ex=ex: ap.cpa(D, a["mmsi"], k, a["L"], a["psi"], a["U"], ex, c, own=own, tg=tg)
-                a["cmd"], s, p_act, p_back, ev = decide(pol, a["rng"], ex, look, own[1], a["psi"], typ)
+                a["cmd"], s, p_act, p_back, ev = decide(pol, a["rng"], ex, look, own[1], a["psi"], typ, a["rel"])
             else:                                            # holds its plan: only the state is read
-                s, p_act, p_back, ev = agent.origin_state(*ap.cpa(D, a["mmsi"], k, a["L"], a["psi"], a["U"], ex, [ex, (0.0, 1.0)], own=own, tg=tg), own[1]), 0.0, 0.0, None
+                s, p_act, p_back, ev = agent.origin_state(*ap.cpa(D, a["mmsi"], k, a["L"], a["psi"], a["U"], ex, [ex, (0.0, 1.0)], own=own, tg=tg), own[1], a["rel"]), 0.0, 0.0, None
                 s["dev"] = abs(ex[0]) >= 5
             book(a["out"], k, a["cmd"], s, ev)
             if detail:
@@ -84,7 +84,7 @@ def run(D, e, pol, seed, world, detail=False):
                                            plane=plane(D, a["mmsi"], k, a["L"], a["psi"], a["U"], ex, own=own, tg=tg)))
         for a in A:                                          # everybody moves after everybody has decided
             a["hist"].append(np.array([a["x"], a["y"]]))
-            a["x"], a["y"], a["hd"], a["sp"] = advance(a["x"], a["y"], a["hd"], a["sp"], a["psi"] + np.radians(a["ex"][0]), a["ex"][1] * a["U"], a["L"])
+            a["x"], a["y"], a["hd"], a["sp"] = a["plant"](a["x"], a["y"], a["hd"], a["sp"], a["psi"], a["ex"], a["U"], a["L"])
     return A, pair
 
 

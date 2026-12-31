@@ -184,7 +184,7 @@ def need_day(day):
     command and, read on it, the smallest course change that leaves the band - among the compliant changes if one of them leaves it
     (plane.need), and among all changes."""
     t0 = time.time()
-    S = pd.read_parquet(OUT / "steps.parquet", columns=["date", "enc", "ego", "k", "cmd_dpsi", "cmd_u", "m", "tau"], filters=[("date", "==", day)])
+    S = pd.read_parquet(OUT / "steps.parquet", columns=["date", "enc", "ego", "k", "cmd_dpsi", "cmd_u", "m", "tau", "role"], filters=[("date", "==", day)])
     S = S[(S["m"] < BAND * NM) & (S["tau"] > 0)]
     if not len(S):
         return day, [], time.time() - t0
@@ -201,8 +201,8 @@ def need_day(day):
         if not len(app):
             continue
         j = int(app[np.argmin(dm[app])])
-        role, _ = ap.role_ahead(D.own(r.ego, int(r.k))[1], tg[j][2], tg[j][3], sim, j, n)
-        m_row = sim["dmin"].min(axis=0)
+        role = r.role                                        # the type of encounter of the step (it depends on the steps before)
+        m_row = ap.field(sim).min(axis=0)
         rows.append(dict(date=day, enc=r.enc, k=int(r.k), role_now=role, need=ap.need(m_row, ap.comply_row(role, sim["lab"][j]), BAND), need_any=ap.need(m_row, None, BAND)))
     return day, rows, time.time() - t0
 

@@ -34,6 +34,14 @@ SIDE_AI = ["S0.3", "P0.3", "S0.4", "P0.4", "S0.5", "P0.5", "S0.6", "P0.6", "m_ol
            "brg_deg", "dcourse_deg"]                          # ... and at an opening turn
 
 
+def wilson(n, p, z=1.96):
+    """95 % interval (Wilson) of a share p counted on n cases."""
+    if not n:
+        return None
+    m, h = (p + z * z / (2 * n)) / (1 + z * z / n), z / (1 + z * z / n) * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return [float(m - h), float(m + h)]
+
+
 def _tri(x):
     return x.map({True: 1, False: 0}).fillna(-1).astype(float)
 
@@ -156,7 +164,9 @@ def taken(T, M):
     G["bin"] = pd.cut(G["extra"], edges, labels=names)
     g = G.groupby("bin", observed=False)["stbd"].agg(["size", "mean"])
     out["cost_of_compliance"] = dict(n=int(len(G)), all=float(G["stbd"].mean()) if len(G) else None,
-                                     rows=[dict(extra=k, n=int(g.loc[k, "size"]), stbd=None if not g.loc[k, "size"] else float(g.loc[k, "mean"])) for k in names])
+                                     rows=[dict(extra=k, n=int(g.loc[k, "size"]), stbd=None if not g.loc[k, "size"] else float(g.loc[k, "mean"]),
+                                                ci=wilson(int(g.loc[k, "size"]), float(g.loc[k, "mean"]) if g.loc[k, "size"] else 0.0)) for k in names],
+                                     fit_only={k: [int(v), float(m)] for k, v, m in G[G["fit"]].groupby("bin", observed=True)["stbd"].agg(["size", "mean"]).itertuples()})
     nm = out["crews_comply"]["named"]
     log.info(f"   crews, where a rule names the side (head-on, crossing): compliant command in {100 * nm['all']:.1f} % of {nm['n']} opening turns; a compliant command "
              f"outside the band existed in {100 * nm['possible']:.1f} %, and there the crews were compliant in {100 * nm['when_possible']:.1f} %; by type: "

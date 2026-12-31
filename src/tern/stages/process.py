@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 from tern import config
-from tern.config import (BAND, BIG, DT, DU_MIN, FIT_END, GAIN_MIN, GIVE, K_RATE, KN, LEVEL, NM, OUT, ROOT, SB, SIM_DT, T_HEAD, T_SPEED,
+from tern.config import (BAND, BIG, DT, DU_MIN, FIT_END, GAIN_MIN, GIVE, K_RATE, KN, LEVEL, NM, OUT, ROOT, SB, SIM_DT, SKIP_PASSED, T_HEAD, T_SPEED,
                     TURN_MIN, WIN)
 from tern.core import plane as ap
 from tern.util import log, parallel, read, write
@@ -52,6 +52,8 @@ def changes(workers):
     app = X[X["t_old"] > 0]
     j = app.loc[app.groupby(KEY)["d_old"].idxmin(), KEY + ["mmsi", "d_old", "t_old", "d_new", "d_mir", "s_old", "s_new", "src", "type_t",
                                                           "dcourse_deg", "brg_deg", "range_m"]]
+    if SKIP_PASSED:                                          # m_t(c) leaves out the ships that move away under c (plane.field); inf: every ship does
+        X = X.assign(d_new=X["d_new"].where(X["t_new"] > 0, np.inf), d_mir=X["d_mir"].where(X["t_mir"] > 0, np.inf))
     every = X.groupby(KEY).agg(mn_new=("d_new", "min"), mn_mir=("d_mir", "min")).reset_index()
     C = A.groupby(KEY).agg(kind=("kind", "first"), ego=("ego", "first"), dpsi=("dpsi", "first"), u=("u", "first"), dp0=("dpsi_prev", "first"),
                            u0=("u_prev", "first"), L=("L_own", "first"), k_d=("k_d", "first"), x_own=("x_own", "first"),
@@ -78,7 +80,7 @@ def turns(workers):
     T["k"] = np.clip(np.round(T["turn"]).astype(int) + z, 0, 2 * z)
     T["D_act"] = [r.m_row[r.k] / NM for r in T.itertuples()]                 # DCPA of the field at the crew's new command
     T["flip"] = [r.sj_row[r.k] != r.sj_row[z] and r.sj_row[r.k] != 0 and r.sj_row[z] != 0 for r in T.itertuples()]
-    for D in (0.3, 0.4, 0.5, 0.6):                                           # smallest turn to starboard / port that reaches D
+    for D in dict.fromkeys([*((0.3, 0.4, 0.5, 0.6)), BAND]):                                           # smallest turn to starboard / port that reaches D
         T[f"S{D}"] = [ap.theta(r.m_row, D, 1) for r in T.itertuples()]
         T[f"P{D}"] = [ap.theta(r.m_row, D, -1) for r in T.itertuples()]
     for side, sign in (("S", 1), ("P", -1)):                                 # that turn: compliant? keeps the passing side?

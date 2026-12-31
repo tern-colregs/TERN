@@ -1,4 +1,4 @@
-"""Sensitivity check: the four published planners at their own decision period (run A) against the same planners deciding every 30 s
+"""Sensitivity check: the five published planners at their own decision period (run A) against the same planners deciding every 30 s
 (run B, TERN_DEC_S=30), on the same encounters, seeds and shared dynamics.
 
     python experiments/decision_period_compare.py [--a RUN] [--b RUN_dec30] [--boot 2000]     (tern experiments --only dec30 runs it)
@@ -15,7 +15,7 @@ decision logic, drove them.
    them that turn to the other side within 60 s of the previous one.
 3. TERN and Network from run A, for reference (they do not change).
 
-Writes output/<b>/dec30_compare.csv, dec30_compare.md and dec30_switch.csv.
+Writes results/<b>/dec30_compare.csv, dec30_compare.md and dec30_switch.csv.
 """
 from _common import DAYS, OUT, RESULTS, RUN, WORKERS          # noqa: E402,F401
 import argparse
@@ -27,8 +27,8 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-PLAN = ["kvo", "zvo", "ism", "hbpvo", "hbpvo_pub"]
-NAME = dict(kvo="KVO", zvo="ZVO", ism="ISM", hbpvo="HB-PVO (refitted)", hbpvo_pub="HB-PVO (published)", agent="TERN", net="Network")
+PLAN = ["kvo", "zvo", "ism", "hbpvo", "hbpvo_pub", "sbmpc"]
+NAME = dict(kvo="KVO", zvo="ZVO", ism="ISM", hbpvo="HB-PVO (refitted)", hbpvo_pub="HB-PVO (published)", sbmpc="SB-MPC", agent="TERN", net="Network")
 MEAN = ["below_0.1", "below_0.2", "below_0.3", "observed_signature_agreement", "passage_completion", "completed_same_side_rate",
         "clear_and_same_side", "progress_ratio", "cross_track_nm", "commands_per_ship", "avoid_per_ship", "returns_per_ship",
         "acting_share", "repeat_share", "updates_per_ship", "effort_deg_per_nm"]
